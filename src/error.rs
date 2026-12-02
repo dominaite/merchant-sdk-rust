@@ -256,7 +256,11 @@ pub mod revoke_error_code {
 /// [`refund_failure_code`](crate::refund_failure_code) on a refund that was
 /// accepted and then failed.
 pub mod refund_error_code {
-    /// HTTP 404: no card-not-present payment with this id under your account.
+    /// HTTP 404: no payment of the kind your key refunds with this id under your
+    /// account. A payments key sees online (card-not-present) payments only. A
+    /// terminal key sees only the terminal sales its own terminal payments
+    /// started, and only once the read of the terminal payment shows
+    /// `transaction`.
     pub const PAYMENT_NOT_FOUND: &str = "PAYMENT_NOT_FOUND";
     /// HTTP 404, status read only: no refund with this id on this payment.
     /// Right after a 202 the refund may not be picked up yet; read it again for
@@ -305,6 +309,117 @@ pub mod refund_error_code {
         match code {
             DUPLICATE_REQUEST => Some(120),
             REFUND_NOT_FOUND => Some(60),
+            _ => None,
+        }
+    }
+}
+
+/// The codes the terminal payment routes answer with
+/// ([`Client::create_terminal_payment`](crate::Client::create_terminal_payment) and
+/// [`Client::get_terminal_payment`](crate::Client::get_terminal_payment)), in the
+/// order the canonical contract lists them.
+///
+/// Most arrive as [`Error::Api`](crate::Error::Api) with the code and the HTTP
+/// status set, like the refund codes. Three arrive as other errors:
+///
+/// - `TERMINAL_PAYMENTS_NOT_ENABLED` and `INSUFFICIENT_SCOPE` are HTTP 403, so
+///   they arrive as [`Error::Forbidden`](crate::Error::Forbidden) like on every
+///   route. The message of the first one says where to switch terminal payments
+///   on.
+/// - `SERVICE_UNAVAILABLE` is a 503 that the client retries with the same key,
+///   so it arrives as [`Error::Transport`](crate::Error::Transport) once the
+///   retries ran out.
+///
+/// A 404 with no code means terminal payments are switched off for the whole
+/// platform. It arrives as [`Error::Api`](crate::Error::Api) with no code.
+pub mod terminal_payment_error_code {
+    /// HTTP 404, create: no terminal of yours with this TID, a decommissioned
+    /// terminal, or a terminal at another location than the one your key is
+    /// bound to. Nothing was created.
+    pub const TERMINAL_NOT_FOUND: &str = "TERMINAL_NOT_FOUND";
+    /// HTTP 409, create: the terminal does not take payments from the Dominaite
+    /// POS app. Nothing was created.
+    pub const TERMINAL_NOT_IN_POS_MODE: &str = "TERMINAL_NOT_IN_POS_MODE";
+    /// HTTP 409, create: another request on this terminal is pending or claimed.
+    /// Nothing was created. If that request is your own earlier attempt at this
+    /// sale, read it instead of sending again. Otherwise retry with the SAME key
+    /// once it ended, for at most 390 seconds. The client never retries it for
+    /// you.
+    pub const TERMINAL_BUSY: &str = "TERMINAL_BUSY";
+    /// HTTP 422, create: the currency is not the one the terminal takes.
+    /// Nothing was created.
+    pub const TERMINAL_PAYMENT_CURRENCY_MISMATCH: &str = "TERMINAL_PAYMENT_CURRENCY_MISMATCH";
+    /// HTTP 403, create: terminal payments are not switched on for the
+    /// terminal's location. An Owner or Admin of your account switches them on
+    /// in the location's settings. Nothing was created. Arrives as
+    /// [`Error::Forbidden`](crate::Error::Forbidden).
+    pub const TERMINAL_PAYMENTS_NOT_ENABLED: &str = "TERMINAL_PAYMENTS_NOT_ENABLED";
+    /// HTTP 409, create: no Dominaite POS app is activated for this terminal.
+    /// The request was created and at once cancelled; the same key replays it.
+    /// Use a new key after you activated the app.
+    pub const TERMINAL_PAYMENT_NO_DEVICE: &str = "TERMINAL_PAYMENT_NO_DEVICE";
+    /// HTTP 409, create: more than one Dominaite POS app is activated for this
+    /// terminal. The request was created and at once cancelled; the same key
+    /// replays it. Use a new key after only one app is left.
+    pub const TERMINAL_PAYMENT_MULTIPLE_DEVICES: &str = "TERMINAL_PAYMENT_MULTIPLE_DEVICES";
+    /// HTTP 409, create: the app on the terminal is not connected. The request
+    /// was created and at once cancelled; the same key replays it. Use a new key
+    /// once the app is online.
+    pub const TERMINAL_PAYMENT_DEVICE_OFFLINE: &str = "TERMINAL_PAYMENT_DEVICE_OFFLINE";
+    /// HTTP 503, create: the terminal could not be reached on our side. The
+    /// request was cancelled and no app can take it; the same key replays it.
+    /// Try again with a NEW key. The client does not retry it, and it arrives as
+    /// [`Error::Api`](crate::Error::Api), not as a transport error.
+    pub const IDENTITY_UNAVAILABLE: &str = "IDENTITY_UNAVAILABLE";
+    /// HTTP 404, read: no request with this id under your account, or a request
+    /// at another location than the one your key is bound to.
+    pub const TERMINAL_PAYMENT_NOT_FOUND: &str = "TERMINAL_PAYMENT_NOT_FOUND";
+    /// HTTP 400, create: the currency is not an ISO 4217 code we know. Nothing
+    /// was created.
+    pub const INVALID_CURRENCY: &str = "INVALID_CURRENCY";
+    /// HTTP 400, create: the Idempotency-Key header is missing or longer than
+    /// 100 characters.
+    pub const IDEMPOTENCY_KEY_REQUIRED: &str = "IDEMPOTENCY_KEY_REQUIRED";
+    /// HTTP 422, create: this key was first used with another TID, amount,
+    /// currency or reference. Use a new key for a new sale.
+    pub const IDEMPOTENCY_KEY_REUSED: &str = "IDEMPOTENCY_KEY_REUSED";
+    /// HTTP 403, both routes: the key does not hold the `terminal-payments`
+    /// scope, for example a payments or a reporting key. Use a terminal key.
+    /// Arrives as [`Error::Forbidden`](crate::Error::Forbidden).
+    pub const INSUFFICIENT_SCOPE: &str = "INSUFFICIENT_SCOPE";
+    /// HTTP 503, create: the location settings, the currency rules or your
+    /// account could not be read. Nothing was created. The client retries it
+    /// with the SAME key; give up after about five minutes.
+    pub const SERVICE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";
+
+    /// The whole vocabulary, in the order the canonical contract lists it. An
+    /// unlisted code still arrives with its code on the error.
+    pub const ALL: [&str; 15] = [
+        TERMINAL_NOT_FOUND,
+        TERMINAL_NOT_IN_POS_MODE,
+        TERMINAL_BUSY,
+        TERMINAL_PAYMENT_CURRENCY_MISMATCH,
+        TERMINAL_PAYMENTS_NOT_ENABLED,
+        TERMINAL_PAYMENT_NO_DEVICE,
+        TERMINAL_PAYMENT_MULTIPLE_DEVICES,
+        TERMINAL_PAYMENT_DEVICE_OFFLINE,
+        IDENTITY_UNAVAILABLE,
+        TERMINAL_PAYMENT_NOT_FOUND,
+        INVALID_CURRENCY,
+        IDEMPOTENCY_KEY_REQUIRED,
+        IDEMPOTENCY_KEY_REUSED,
+        INSUFFICIENT_SCOPE,
+        SERVICE_UNAVAILABLE,
+    ];
+
+    /// How long the same request is worth sending again after this code, in
+    /// seconds: 390 for `TERMINAL_BUSY` (retry with the SAME key), 300 for
+    /// `SERVICE_UNAVAILABLE` (the client already retries it a few times). `None`
+    /// for every other code, which the same request will not change.
+    pub fn retry_window_seconds(code: &str) -> Option<u64> {
+        match code {
+            TERMINAL_BUSY => Some(390),
+            SERVICE_UNAVAILABLE => Some(300),
             _ => None,
         }
     }
@@ -488,7 +603,8 @@ pub mod auth_error_code {
     /// allowlist.
     pub const IP_NOT_ALLOWED: &str = "IP_NOT_ALLOWED";
     /// HTTP 403: the key does not hold the scope the route needs (`payments`,
-    /// `webhooks:manage` or `transactions:read`). A key's scopes are fixed when
+    /// `webhooks:manage`, `transactions:read` or `terminal-payments`). A key's
+    /// scopes are fixed when
     /// it is issued, so use a key that holds the scope.
     pub const INSUFFICIENT_SCOPE: &str = "INSUFFICIENT_SCOPE";
     /// HTTP 403, verify-only sessions only: verify-only is not on for your
@@ -611,6 +727,9 @@ pub enum Error {
     /// - `INSUFFICIENT_SCOPE`: the key does not hold the scope the route needs.
     ///   A key's scopes are fixed when it is issued, so use a key that holds
     ///   the scope.
+    /// - `TERMINAL_PAYMENTS_NOT_ENABLED`: terminal payments are not switched on
+    ///   for the terminal's location. Nothing was created. An Owner or Admin of
+    ///   your account switches them on in the location's settings.
     /// - `VERIFY_ONLY_NOT_ENABLED`: a verify-only session, and verify-only is
     ///   not on for your account. Nothing was created. We switch it on for
     ///   your account.
@@ -921,6 +1040,12 @@ impl Error {
                     .unwrap_or("This API key does not have the scope this route requires")
                     .trim_end_matches('.')
             ),
+            terminal_payment_error_code::TERMINAL_PAYMENTS_NOT_ENABLED => {
+                "Terminal payments are not switched on for the terminal's location. Nothing was \
+                 created. An Owner or Admin of your account switches them on in the location's \
+                 settings."
+                    .to_string()
+            }
             auth_error_code::VERIFY_ONLY_NOT_ENABLED => {
                 "Verify-only sessions are not enabled for your account. Nothing was created. \
                  We switch it on for your account: contact Dominaite support."

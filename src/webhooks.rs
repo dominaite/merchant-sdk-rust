@@ -381,6 +381,33 @@ pub struct PaymentEventData {
     /// when nobody declined the payment.
     #[serde(default)]
     pub decline_class: Option<String>,
+    /// On the `payment.succeeded` and `payment.failed` of a sale that you
+    /// started with
+    /// [`Client::create_terminal_payment`](crate::Client::create_terminal_payment):
+    /// which terminal payment it was. `None` on every other event, so check it
+    /// before you read it.
+    #[serde(default)]
+    pub terminal_payment: Option<PaymentEventTerminalPayment>,
+}
+
+/// The `terminalPayment` object of a `payment.*` event, on
+/// [`PaymentEventData::terminal_payment`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentEventTerminalPayment {
+    /// The same id as on the terminal payment's read
+    /// ([`TerminalPayment::id`](crate::TerminalPayment::id)).
+    #[serde(default)]
+    pub id: String,
+    /// The reference your register sent with the terminal payment. `None` when
+    /// it sent none.
+    #[serde(default)]
+    pub reference: Option<String>,
+    /// `TP` and 16 characters: the invoice number the terminal used for the
+    /// sale. The same value as
+    /// [`TerminalPayment::terminal_reference`](crate::TerminalPayment::terminal_reference).
+    #[serde(default)]
+    pub terminal_reference: String,
 }
 
 /// `data` on a `charge.*` event, from [`WebhookEvent::charge_data`]: a charge
