@@ -1,6 +1,7 @@
 //! Request and response shapes.
 
 use std::fmt;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -662,6 +663,9 @@ impl CheckoutStatus {
     /// An unrecognised status is reported as NOT terminal, so a status the API
     /// adds later makes you keep polling rather than silently close an order
     /// that is still open.
+    ///
+    /// For a terminal payment (register payment) use
+    /// [`TerminalPayment::is_final`] instead: its statuses are a separate list.
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -1025,6 +1029,9 @@ impl PaymentMethodCharge {
     ///
     /// An unrecognised status is reported as NOT terminal, so a status the API
     /// adds later keeps you polling rather than silently closing a live charge.
+    ///
+    /// For a terminal payment (register payment) use
+    /// [`TerminalPayment::is_final`] instead: its statuses are a separate list.
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -1274,6 +1281,280 @@ pub struct RefundList {
     /// body. `None` when the API sent neither.
     #[serde(skip)]
     pub request_id: Option<String>,
+}
+
+/// Terminal payment status wire values, on [`TerminalPayment::status`].
+///
+/// These are NOT checkout, charge or refund statuses. Do not read a terminal
+/// payment with [`status`](crate::status), [`CheckoutStatus::is_paid`] or
+/// [`CheckoutStatus::is_terminal`]: `cancelled` is in both vocabularies with
+/// another meaning. Use [`TerminalPayment::is_final`] or [`FINAL`](terminal_payment_status::FINAL).
+pub mod terminal_payment_status {
+    /// Created and waiting for the app on the terminal to take it, at most 90
+    /// seconds. Nothing was charged.
+    pub const PENDING: &str = "pending";
+    /// The app took the request and the customer pays on the terminal. Wait for
+    /// the result.
+    pub const CLAIMED: &str = "claimed";
+    /// The terminal approved the sale. Final.
+    pub const APPROVED: &str = "approved";
+    /// The terminal declined the sale. Final. This is what the terminal
+    /// reported, not proof that the card was not charged: if
+    /// [`TerminalPayment::transaction`](crate::TerminalPayment::transaction)
+    /// shows a charge, the payment record wins.
+    pub const DECLINED: &str = "declined";
+    /// No result 300 seconds after the app took the request, or the terminal
+    /// could not tell. The card may be charged. It ends the wait, but it can
+    /// still move to `approved` or `declined`: do not charge again by any other
+    /// way, and read the payment again later.
+    pub const UNKNOWN: &str = "unknown";
+    /// No app took the request, and none can take it now.
+    /// Final. A new attempt needs a new idempotency key. Like `declined`, it is
+    /// not proof that the card was not charged.
+    pub const CANCELLED: &str = "cancelled";
+    /// No app took the request within 90 seconds, and no app can take it now.
+    /// Final. Like `declined`, it is not proof that the card was not charged.
+    pub const EXPIRED: &str = "expired";
+
+    /// Every status, in the order the canonical contract lists them. Treat a
+    /// value outside it as still open.
+    pub const ALL: [&str; 7] = [
+        PENDING, CLAIMED, APPROVED, DECLINED, UNKNOWN, CANCELLED, EXPIRED,
+    ];
+
+    /// The statuses that end the wait, in the order the canonical contract lists
+    /// them. `approved`, `declined`, `cancelled` and `expired` never change.
+    /// `unknown` ends the wait too, but it can still move to `approved` or
+    /// `declined`.
+    pub const FINAL: [&str; 5] = [APPROVED, DECLINED, UNKNOWN, CANCELLED, EXPIRED];
+}
+
+/// The parameters for
+/// [`Client::create_terminal_payment`](crate::Client::create_terminal_payment):
+/// a card payment that your register asks one of your terminals to take.
+///
+/// `tid`, `amount`, `currency` and the idempotency key are required and come
+/// from [`TerminalPaymentRequest::new`]; `reference` is a builder method. The
+/// body is these fields in this order, then the `extra` fields.
+///
+/// ```
+/// use dominaite::{IdempotencyKey, TerminalPaymentRequest};
+///
+/// # fn main() -> Result<(), dominaite::Error> {
+/// // Derived from your sale, never per attempt.
+/// let key = IdempotencyKey::for_order("terminal", "receipt-1042", 10100, "EUR")?;
+/// let request = TerminalPaymentRequest::new("T0001234", 10100, "EUR", key)
+///     .reference("receipt-1042");
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPaymentRequest {
+    /// The terminal's TID, as you see it on the terminal. At most 50
+    /// characters. The terminal must take payments from the Dominaite POS app.
+    pub tid: String,
+    /// MINOR units of the currency exponent the gateway uses: 10100 is 101.00
+    /// EUR, and 1500 is 1,500 HUF (see [`to_minor_units`](crate::to_minor_units)).
+    /// Above 0.
+    pub amount: i64,
+    /// ISO 4217 code in upper case. It must be the currency the terminal takes.
+    pub currency: String,
+    /// Your own reference for the sale, at most 64 characters. Echoed on reads
+    /// and on the webhooks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+
+    /// Required. It travels in the header and in the signature, never in the
+    /// body. Derive it from YOUR sale (the receipt or basket id), never per
+    /// attempt: the same key with the same body answers the same payment and
+    /// never starts a second one. A new key always starts a new payment.
+    #[serde(skip)]
+    pub idempotency_key: IdempotencyKey,
+
+    /// Any additional field the API accepts that this struct does not model yet.
+    /// These are merged into the JSON body, after the fields above.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl TerminalPaymentRequest {
+    /// A terminal payment of `amount` MINOR units in `currency` on the terminal
+    /// with this TID.
+    pub fn new(
+        tid: impl Into<String>,
+        amount: i64,
+        currency: impl Into<String>,
+        idempotency_key: IdempotencyKey,
+    ) -> Self {
+        TerminalPaymentRequest {
+            tid: tid.into(),
+            amount,
+            currency: currency.into(),
+            reference: None,
+            idempotency_key,
+            extra: Map::new(),
+        }
+    }
+
+    /// Sets your own reference for the sale.
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
+        self
+    }
+}
+
+/// What [`Client::wait_for_terminal_payment`](crate::Client::wait_for_terminal_payment)
+/// is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitForTerminalPaymentOptions {
+    /// The overall time limit. Defaults to 400 seconds: the 90 seconds a
+    /// terminal app has to take the request, plus the 300 seconds it has for
+    /// the result, plus a margin. A limit of zero reads once.
+    ///
+    /// It is checked between reads, so one read can run past it: a long poll
+    /// holds up to 25 seconds, and the client's retries on a network error or a
+    /// 5xx add more.
+    pub give_up_after: Duration,
+}
+
+impl Default for WaitForTerminalPaymentOptions {
+    fn default() -> Self {
+        WaitForTerminalPaymentOptions {
+            give_up_after: Duration::from_millis(400_000),
+        }
+    }
+}
+
+/// What the terminal reported about the sale, on
+/// [`TerminalPayment::result`]. Each member is `None` when the terminal did not
+/// send it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPaymentResult {
+    /// The terminal's result code of the sale.
+    #[serde(default)]
+    pub result_code: Option<String>,
+    /// The authorization code of an approved sale.
+    #[serde(default)]
+    pub authorization_code: Option<String>,
+    /// The card number, masked. Never the full number.
+    #[serde(default)]
+    pub masked_pan: Option<String>,
+    /// The card scheme, for example `VISA` or `MASTERCARD`.
+    #[serde(default)]
+    pub card_scheme: Option<String>,
+    /// The terminal's own id of the sale.
+    #[serde(default)]
+    pub terminal_transaction_id: Option<String>,
+    /// The terminal's message, for your staff. Do not branch on it.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// The payment record linked to a terminal payment, on
+/// [`TerminalPayment::transaction`].
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPaymentTransaction {
+    /// The `data.transactionId` of this sale's `payment.*` webhooks. Pass it to
+    /// [`Client::create_refund`](crate::Client::create_refund) with a terminal
+    /// key to refund the sale.
+    #[serde(default)]
+    pub id: String,
+    /// One of the [`terminal_payment_status`] constants, or a value this SDK
+    /// does not know yet: the payment record's status now. For money, it wins
+    /// over [`TerminalPayment::status`].
+    #[serde(default)]
+    pub status: String,
+    /// ISO 8601 UTC, when the request was linked to the payment record.
+    #[serde(default)]
+    pub linked_at: String,
+}
+
+/// What [`Client::create_terminal_payment`](crate::Client::create_terminal_payment)
+/// (HTTP 201, or 200 on a replay) and
+/// [`Client::get_terminal_payment`](crate::Client::get_terminal_payment) return:
+/// a card payment that a register asked a terminal to take. The gateway omits
+/// fields that have no value; the SDK reads absent as `None`.
+///
+/// `status` is an open string: a value this SDK does not know comes back as
+/// sent, and [`TerminalPayment::is_final`] counts it as not final.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPayment {
+    /// The id to read the payment with.
+    pub id: String,
+    /// One of the [`terminal_payment_status`] constants, or a value this SDK
+    /// does not know yet. Check [`TerminalPayment::is_final`] rather than
+    /// comparing by hand.
+    pub status: String,
+    /// The TID you sent.
+    #[serde(default)]
+    pub tid: String,
+    /// MINOR units, as you sent it.
+    #[serde(default)]
+    pub amount: i64,
+    /// The currency you sent.
+    #[serde(default)]
+    pub currency: String,
+    /// The reference you sent. `None` when you sent none.
+    #[serde(default)]
+    pub reference: Option<String>,
+    /// `TP` and 16 characters: the invoice number the terminal uses for the
+    /// sale. The same value is on the `payment.*` webhooks.
+    #[serde(default)]
+    pub terminal_reference: String,
+    /// ISO 8601 UTC, when the request was created.
+    #[serde(default)]
+    pub created_at: String,
+    /// ISO 8601 UTC, `created_at` plus 90 seconds: a request that no app has
+    /// taken by then is `expired`.
+    #[serde(default)]
+    pub expires_at: String,
+    /// ISO 8601 UTC, when the app on the terminal took the request. `None`
+    /// before that.
+    #[serde(default)]
+    pub claimed_at: Option<String>,
+    /// ISO 8601 UTC, when the payment reached its current final status. `None`
+    /// while it is `pending` or `claimed`.
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    /// What the terminal reported. Set on `approved`, `declined` and `unknown`
+    /// only. An empty [`TerminalPaymentResult`] on an `unknown` that the
+    /// terminal never reported.
+    #[serde(default)]
+    pub result: Option<TerminalPaymentResult>,
+    /// Only a read carries it: the create and its replay leave it out. The
+    /// payment record of the sale, `None` until the request is linked to it.
+    /// It can arrive later than the status. A payment record that shows a
+    /// charge wins over `declined`, `expired` and `cancelled`.
+    #[serde(default)]
+    pub transaction: Option<TerminalPaymentTransaction>,
+
+    /// The unwrapped payment object as the gateway sent it, for fields this
+    /// struct does not model yet.
+    #[serde(skip)]
+    pub raw: Value,
+
+    /// The id of the API call that answered with this, for Dominaite support:
+    /// the `Dominaite-Request-Id` header, else `metadata.requestId` in the
+    /// body. `None` when the API sent neither.
+    #[serde(skip)]
+    pub request_id: Option<String>,
+}
+
+impl TerminalPayment {
+    /// True when the status is one of
+    /// [`terminal_payment_status::FINAL`]: the wait is over. That includes
+    /// `unknown`, where the card may be charged: read the payment again later
+    /// and do not charge again by any other way.
+    ///
+    /// An unrecognised status is reported as NOT final, so a status the API adds
+    /// later keeps you reading rather than closing a payment that is still open.
+    pub fn is_final(&self) -> bool {
+        terminal_payment_status::FINAL.contains(&self.status.as_str())
+    }
 }
 
 /// The parameters for [`Client::create_plan`](crate::Client::create_plan): a

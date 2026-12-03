@@ -51,8 +51,12 @@ Each key holds one or more scopes. A route answers only a key that holds its sco
 | `payments` | Checkout sessions and status reads, stored card charges and revokes, refunds, plans and agreements. |
 | `transactions:read` | `list_transactions`. |
 | `webhooks:manage` | `create_webhook_endpoint`, `list_webhook_endpoints` and `delete_webhook_endpoint`. |
+| `terminal-payments` | `create_terminal_payment`, `get_terminal_payment` and `wait_for_terminal_payment`. A register key (terminal key) holds this scope alone, and can also call `ping`, `get_integration_contract` and the three refund methods. See [Register payments](#register-payments-terminal-payments). |
 
-A key holds `payments` alone, or one or both of the other two scopes. A key with
+A key holds `payments` alone, or one or both of the reporting scopes. A terminal key holds
+`terminal-payments` alone. Besides the three terminal payment methods, it can call `ping`,
+`get_integration_contract` and the three refund methods. Every other route answers it 403
+`INSUFFICIENT_SCOPE`. A key with
 `transactions:read` or `webhooks:manage` is a reporting key: a second key, next to your payments
 key. A reporting key is for the whole account, and it cannot be bound to a storefront. A key
 issued without scopes holds `payments`. The scopes of a key are fixed when it is issued. Every
@@ -69,7 +73,8 @@ A call with a key that does not hold the scope fails with `Error::Forbidden`, co
 
 Every merchant with a payments key can use checkout sessions, `save_card`, the status read,
 `ping`, refunds, plans, agreements and `revoke_payment_method`. We switch the first five items
-below on for your account: ask us (Dominaite support). The last item is a second key.
+below on for your account: ask us (Dominaite support). An Owner or Admin of your account switches
+terminal payments on per location. The last item is a second key.
 
 | Item | Without it |
 |---|---|
@@ -78,6 +83,7 @@ below on for your account: ask us (Dominaite support). The last item is a second
 | [Scheduled charges](#subscriptions) | The platform runs no scheduled charge and no retry, even when the subscription session works. |
 | [Verify-only sessions](#save-a-card-without-a-payment) | `create_checkout_session` with `verify_only(true)` answers HTTP 403 with code `VERIFY_ONLY_NOT_ENABLED`. |
 | [Card fields](#card-fields) | `create_checkout_session` with `Integration::Fields` answers HTTP 400 with code `INVALID_SELECTION`. |
+| [Terminal payments](#register-payments-terminal-payments): an Owner or Admin of your account switches them on per location, in the location's settings. | `create_terminal_payment` answers 403 `TERMINAL_PAYMENTS_NOT_ENABLED`, returned as `Error::Forbidden`. |
 | [Reporting key](#key-scopes) | A payments key always gets HTTP 403 `INSUFFICIENT_SCOPE` on `list_transactions` and the webhook endpoint methods. |
 
 ## Quickstart (zero to a signed session against dev)
@@ -378,7 +384,7 @@ earlier attempt did; see [Recovering from a replay refusal](#recovering-from-a-r
 The client retries a call that is safe to replay, with one policy for every route:
 
 - **Which calls:** every GET, and every POST that carries an idempotency key (checkout session,
-  charge, refund, plan, agreement). Every attempt sends the same key and the same body, so a
+  charge, refund, terminal payment, plan, agreement). Every attempt sends the same key and the same body, so a
   request that did land is replayed, never repeated. Webhook endpoint create is never retried:
   the API keeps its first answer without the signing secret, so a replay after a lost answer
   comes back with no secret. After a timeout, send the create again yourself with the same key.
@@ -390,7 +396,10 @@ The client retries a call that is safe to replay, with one policy for every rout
   once. Never a refusal, a 4xx or an authentication failure: they will not change. A charge
   that answers `CHARGE_OUTCOME_UNKNOWN` or `CHARGE_FAILED` is not resent either; read the
   charge back instead. Nor is a charge that answers `PAYMENT_METHOD_CHARGES_DISABLED`: it stays
-  until stored-card charges are switched on for your account, which takes hours or days.
+  until stored-card charges are switched on for your account, which takes hours or days. A
+  terminal payment create that answers `IDENTITY_UNAVAILABLE` (503) is not resent either: the
+  request was cancelled and a retry needs a new key. `SERVICE_UNAVAILABLE` (503) is retried with
+  the same key, and a 409 such as `TERMINAL_BUSY` never is.
 - **How often:** `.max_retries(n)` on the builder, default 2, so one call sends at most 3
   requests. `.max_retries(0)` turns retries off.
 - **How long:** before retry n (counted from 0), the client waits a random time between 0 and
@@ -706,9 +715,13 @@ idempotency key is required and signed exactly like a charge. Derive the key fro
 (the return or credit-note id), never per attempt: the same key answers the same refund and
 never refunds twice, so after a timeout or a 500 you resend it as is.
 
-The API refunds online (card-not-present) payments only, up to the paid amount. `create_refund`
-on a terminal payment fails with `Error::Api`, code `PAYMENT_NOT_FOUND` (404). Whoever holds
-your payments key can refund, so keep that key on your server.
+A payments key refunds online (card-not-present) payments. A terminal key refunds a sale you
+started with `create_terminal_payment`: pass the `transaction.id` of the terminal payment as
+`transaction_id`. Each key gets 404 `PAYMENT_NOT_FOUND` for a payment of the other kind: a
+payments key for a terminal sale, a terminal key for an online payment. Until
+`get_terminal_payment` shows `transaction`, the refund of a terminal sale answers the same 404. A
+key bound to one location refunds only the sales of its location. Whoever holds a key can refund
+up to the paid amount of the payments that key sees, so keep the key on your server.
 
 ```rust
 use dominaite::{refund_error_code, refund_status, to_minor_units, Error, IdempotencyKey, RefundRequest};
@@ -763,7 +776,7 @@ The refund routes answer these codes as `Error::Api` with the status and code se
 
 | Code | Status | Meaning |
 |---|---|---|
-| `PAYMENT_NOT_FOUND` | 404 | No card-not-present payment with this id under your account. |
+| `PAYMENT_NOT_FOUND` | 404 | No payment of the kind your key refunds with this id under your account: a payments key sees online payments only, a terminal key sees terminal sales only (and only once the terminal payment shows `transaction`). |
 | `REFUND_NOT_FOUND` | 404 | `get_refund` only: not picked up yet right after a 202. Read again for up to 60 seconds. |
 | `PAYMENT_NOT_REFUNDABLE` | 422 | Not paid, already fully refunded, or the rest is already being refunded. Nothing queued, key not burnt. |
 | `REFUND_AMOUNT_EXCEEDED` | 422 | More than what is left to refund. Nothing queued, key not burnt. |
@@ -781,8 +794,8 @@ The refund routes answer these codes as `Error::Api` with the status and code se
 `list_refunds(transaction_id)` answers the refunds that you created through the API, newest
 first, in the shape `get_refund` answers. It also answers two totals of the payment:
 `refunded_amount` and `refundable_amount`. The totals also count the refunds made in the
-dashboard. Use `refundable_amount` to size the next refund. An unknown payment fails with
-`Error::Api`, code `PAYMENT_NOT_FOUND` (404).
+dashboard. Use `refundable_amount` to size the next refund. A payment that is not of the kind your
+key refunds, or not yours, fails with `Error::Api`, code `PAYMENT_NOT_FOUND` (404).
 
 ```rust
 let list = client.list_refunds(&transaction_id)?;
@@ -790,6 +803,136 @@ if list.refundable_amount > 0 {
     offer_refund(&order_id, list.refundable_amount);
 }
 ```
+
+## Register payments (terminal payments)
+
+Your register can ask one of your card terminals to take a card payment. The register creates the
+request, the Dominaite POS app on the terminal takes it, and the customer pays on the terminal.
+These calls need a register key (a terminal key) with the `terminal-payments` scope. That key can
+call only the terminal payment calls, plus `ping`, `get_integration_contract` and the three refund
+methods (see [Refunds](#refunds)). A payments key gets 403 `INSUFFICIENT_SCOPE` here.
+
+```sh
+export DOMINAITE_TERMINAL_KEY_ID=dmk_...
+export DOMINAITE_TERMINAL_SECRET=dms_...
+export DOMINAITE_BASE_URL=https://api.staging.dominaite.com/payments
+```
+
+```rust
+use dominaite::{
+    terminal_payment_error_code, terminal_payment_status, Client, Error, IdempotencyKey,
+    TerminalPaymentRequest, WaitForTerminalPaymentOptions,
+};
+
+let client = Client::new(
+    std::env::var("DOMINAITE_TERMINAL_KEY_ID")?,
+    std::env::var("DOMINAITE_TERMINAL_SECRET")?,
+    std::env::var("DOMINAITE_BASE_URL")?,
+)?;
+
+// Derived from your sale (the receipt or basket id), never per attempt.
+let key = IdempotencyKey::for_order("terminal", "receipt-1042", 10100, "EUR")?;
+let request = TerminalPaymentRequest::new("T0001234", 10100, "EUR", key) // 10100 = 101.00 EUR
+    .reference("receipt-1042"); // optional, your own reference
+
+match client.create_terminal_payment(&request) {
+    Err(Error::Api { code: Some(code), .. })
+        if code == terminal_payment_error_code::TERMINAL_BUSY =>
+    {
+        // Another request is on this terminal. Retry with the SAME key once it ended.
+    }
+    Err(error) => return Err(error.into()),
+    Ok(payment) => {
+        // Reads again and again (25 second long polls) until the status is final.
+        let result = client
+            .wait_for_terminal_payment(&payment.id, &WaitForTerminalPaymentOptions::default())?;
+
+        match result.status.as_str() {
+            terminal_payment_status::APPROVED => {
+                // Paid. result.result can have the card scheme and the masked card number.
+                // result.transaction is the payment record. It can arrive later than the
+                // status: read the payment again with get_terminal_payment.
+            }
+            terminal_payment_status::DECLINED
+            | terminal_payment_status::EXPIRED
+            | terminal_payment_status::CANCELLED => {
+                // What the terminal reported. Read result.transaction before you take another
+                // payment: a payment record that shows a charge wins. A new attempt needs a
+                // NEW idempotency key.
+            }
+            terminal_payment_status::UNKNOWN => {
+                // The terminal may have charged the card. Do NOT charge again by any other
+                // way. Read the payment again later with get_terminal_payment.
+            }
+            _ => {
+                // The time limit passed first, or a status this SDK does not know: not final.
+            }
+        }
+    }
+}
+```
+
+The three calls:
+
+- `create_terminal_payment(&TerminalPaymentRequest)` answers the new payment in status `pending`
+  (HTTP 201). The request is `TerminalPaymentRequest::new(tid, amount, currency, key)` and
+  `.reference(..)`. The `Idempotency-Key` is required and signed. Derive it from your sale, never
+  per attempt. The same key with the same body answers the same payment (HTTP 200) and never
+  starts a second one, so the client retries this call after a network failure or a 5xx, with
+  one exception: `IDENTITY_UNAVAILABLE` (503) is the route's own answer and is never sent
+  again, and a new attempt needs a new key. A new key always starts a new payment. `amount` is minor units, like a checkout session.
+- `get_terminal_payment(id, wait_seconds)` reads one payment. `wait_seconds` is `None`, or a whole
+  number from 0 to 25: the answer is held until the status is final, or until the wait ends. A
+  call with `wait_seconds` is not cut by `.timeout(..)`: it waits at least `wait_seconds` plus 10
+  seconds. Only a read carries `transaction`, the linked payment record (`transaction.id` is the
+  `data.transaction_id` of the `payment.*` webhooks).
+- `wait_for_terminal_payment(id, &WaitForTerminalPaymentOptions)` reads with the 25 second long
+  poll until the status is final. The default `give_up_after` is 400 seconds: the terminal app
+  has 90 seconds to take the request and 300 seconds for the result. The limit is checked between
+  reads, so one read can run past it: a long poll holds up to 25 seconds, and the client's
+  retries on a network error or a 5xx add more. If the limit passes first, it returns the last
+  payment it read, and that status is not final: check `is_final()`. A read that returns at once
+  without a final status is followed by a pause of up to one second (through the
+  `.retry_sleep(..)` hook when you set one). An error returned here does not mean the payment
+  failed: read the payment again, and never start a second one for the sale.
+
+`status` is an open string. It is one of `terminal_payment_status::ALL`: `pending`, `claimed`, or
+one of `terminal_payment_status::FINAL`: `approved`, `declined`, `unknown`, `cancelled`,
+`expired`. A final status is a result, not an error, and the wait helper never fails for one. A
+value this SDK does not know comes back as sent, and `is_final()` counts it as not final. These
+statuses are separate from the checkout statuses. Do not use the `status` constants,
+`CheckoutStatus::is_paid` or `is_terminal` for a terminal payment (`cancelled` is a status in
+both lists, with another meaning): use `TerminalPayment::is_final` or
+`terminal_payment_status::FINAL`.
+
+**`unknown` ends the wait, not the question about the money.** The terminal may have charged the
+card and we do not know yet. Do not charge the customer again by any other way (another request,
+another terminal, cash) until you know. Read the payment again later: it can still move to
+`approved` or `declined`. `declined`, `expired` and `cancelled` say what the terminal reported
+(no charge, or no app took the request). They do not prove the card was not charged: if
+`transaction` shows a charge, the payment record wins.
+
+The routes answer these codes as `Error::Api` with the status and code set, all in
+`dominaite::terminal_payment_error_code`:
+
+| Code | Status | What to do |
+|---|---|---|
+| `TERMINAL_BUSY` | 409 | Another request on this terminal is pending or claimed. Read your own earlier attempt, or retry with the **same** key once it ended, for at most 390 seconds. The client never retries it. |
+| `TERMINAL_NOT_FOUND` | 404 | No terminal of yours with this TID, or at another location than your key. |
+| `TERMINAL_NOT_IN_POS_MODE` | 409 | The terminal does not take payments from the Dominaite POS app. |
+| `TERMINAL_PAYMENT_CURRENCY_MISMATCH` | 422 | The currency is not the one the terminal takes. |
+| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app cannot take the request. It was created and cancelled. Fix the cause, then use a **new** key. |
+| `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached. The request was cancelled. Use a **new** key. The client does not retry it. |
+| `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account. |
+| `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
+| `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another TID, amount, currency or reference. |
+
+`terminal_payment_error_code::retry_window_seconds(code)` answers 390 for `TERMINAL_BUSY`, 300 for
+`SERVICE_UNAVAILABLE` and `None` for the rest. Three codes arrive as other errors.
+`Error::Forbidden` carries the 403 codes `TERMINAL_PAYMENTS_NOT_ENABLED` (an Owner or Admin
+switches terminal payments on in the location's settings) and `INSUFFICIENT_SCOPE`. A 503
+`SERVICE_UNAVAILABLE` is an `Error::Transport` that the client retries with the same key. While
+terminal payments are off for the platform, the create answers an `Error::Api` 404 with no code.
 
 ## Webhooks
 
@@ -895,9 +1038,14 @@ fields you do not recognise. A redelivery keeps the `apiVersion` of its first at
 `gross_amount`, `surcharge_amount`, `currency`, `payment_method`, `wallet_type`,
 `original_transaction_id`, `idempotency_key`, `order_reference`, `order_id`, `psp_reference`,
 `description`, `payment_method_brand`, `payment_method_last4`, `stored_payment_method`,
-`verify_only`, `decline_class`) and is `None` on other event types. `verify_only` is true only
-on a `verification.*` event. Webhooks
+`verify_only`, `decline_class`, `terminal_payment`) and is `None` on other event types.
+`verify_only` is true only on a `verification.*` event. Webhooks
 spell unset values as explicit `null`; they read as `None`, the same as a missing field.
+
+On a payment taken on a terminal that you started with `create_terminal_payment`,
+`payment.succeeded` and `payment.failed` carry `terminal_payment` (`id`, `terminal_reference` and
+`reference`, `None` when you sent none). It is `None` on every other event, so check it before
+you read it.
 
 `event.charge_data()` types `data` on `charge.*` events as `ChargeEventData` (`charge_id`, then
 `transaction_id`, `stored_payment_method_id`, `agreement_id`, `customer_reference`, `outcome`,
@@ -1149,12 +1297,12 @@ on the calls that return `()` (the DELETE routes).
 |---|---|---|
 | `Error::Refusal { code, .. }` | HTTP 200 with `success: false`. | Branch on `code`. Do not blind-retry. |
 | `Error::Auth { code, .. }` | 401. `code` is `INVALID_API_KEY`, `INVALID_SIGNATURE`, `TIMESTAMP_OUT_OF_RANGE`, or `IP_NOT_ALLOWED`. | Fix the key id, secret, server clock, or allowlist. Never retry-loop. |
-| `Error::Forbidden { code, .. }` | 403. The request was signed correctly, but this key may not do this. `INSUFFICIENT_SCOPE`: the key does not hold the scope the route needs. `VERIFY_ONLY_NOT_ENABLED`: verify-only is not on for your account. | `INSUFFICIENT_SCOPE`: use a key that holds the scope; a key's scopes are fixed when it is issued. `VERIFY_ONLY_NOT_ENABLED`: we switch it on for your account. Never retry-loop. |
+| `Error::Forbidden { code, .. }` | 403. The request was signed correctly, but this key may not do this. `INSUFFICIENT_SCOPE`: the key does not hold the scope the route needs. `VERIFY_ONLY_NOT_ENABLED`: verify-only is not on for your account. `TERMINAL_PAYMENTS_NOT_ENABLED`: terminal payments are not on for the terminal's location. | `INSUFFICIENT_SCOPE`: use a key that holds the scope; a key's scopes are fixed when it is issued. `VERIFY_ONLY_NOT_ENABLED`: we switch it on for your account. `TERMINAL_PAYMENTS_NOT_ENABLED`: an Owner or Admin of your account switches terminal payments on in the location's settings. Never retry-loop. |
 | `Error::Transport { .. }` | Network failure, timeout, or a 5xx (outside the charge and revoke answers below), including one whose body is an HTML error page from a proxy. `code()` keeps the gateway code when it sent one, e.g. `MERCHANT_API_UNAVAILABLE`, and `http_status()` the status. The cause is reachable through `source()`. | The client already retried it on a call that is safe to replay. Retry later with the **same** idempotency key. `error.is_retryable()` is true only here. |
 | `Error::RateLimited { retry_after_seconds, code, .. }` | 429. The platform allows 60 requests per minute per API key and 120 per minute per IP (`code` `RATE_LIMIT_EXCEEDED`). The charge route has two limits of its own: `CHARGE_VELOCITY_EXCEEDED` and `CHARGE_DECLINE_RATE_EXCEEDED` (constants in `dominaite::rate_limit_error_code`). | Wait `retry_after_seconds` (or back off yourself when it is `None`), then send the request again with the **same** idempotency key. Never auto-retried: `is_retryable()` is false. |
 | `Error::Charge { status, code, charge, transaction_id, .. }` | `charge_payment_method` got an error code instead of a charge: a 4xx other than 400, 401, 403 and 429 (for example 404 `PAYMENT_METHOD_NOT_FOUND`, 409, 422), a 502 or a 503. | Branch on `code` (see [Stored payment methods](#stored-payment-methods-recurring)). `CHARGE_OUTCOME_UNKNOWN` carries the `transaction_id` to poll; never retry it under a new key. |
 | `Error::Revoke { status, code, .. }` | `revoke_payment_method` was refused: 502 `UPSTREAM_CONTRACT_ERROR` or 503 `MERCHANT_API_UNAVAILABLE`. Nothing changed. | Retry later on 503; contact support on 502. |
-| `Error::Api { status, code, .. }` | Any other rejecting or unexpected response. `code` carries the API's machine-readable reason when it sent one, e.g. `IDEMPOTENCY_KEY_REQUIRED` on a 400, `STOREFRONT_NOT_WHITELISTED` on a 409, and every refund code (see [Refunds](#refunds)). | Inspect `status` and `code`. `raw` keeps the whole envelope, with `error.validationErrors` and `error.params`. A 404 from `get_status` is an unknown transaction id. |
+| `Error::Api { status, code, .. }` | Any other rejecting or unexpected response. `code` carries the API's machine-readable reason when it sent one, e.g. `IDEMPOTENCY_KEY_REQUIRED` on a 400, `STOREFRONT_NOT_WHITELISTED` on a 409, every refund code (see [Refunds](#refunds)) and every terminal payment code (see [Register payments](#register-payments-terminal-payments)). | Inspect `status` and `code`. `raw` keeps the whole envelope, with `error.validationErrors` and `error.params`. A 404 from `get_status` is an unknown transaction id. |
 | `Error::Validation { .. }` | Bad arguments (non-positive amount, missing field, malformed key id). | Fix the call; nothing was sent. |
 
 Refusal codes on `Error::Refusal`:
