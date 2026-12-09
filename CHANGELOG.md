@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - New `CheckoutSessionRequest::skip_payer_fields` and the `SkipPayerField` enum. They list the
   payer fields the checkout widget must not ask for. The field goes on the wire as
