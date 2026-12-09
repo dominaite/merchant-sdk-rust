@@ -72,8 +72,8 @@ pub use types::{
     webhook_endpoint_status, Agreement, AgreementRequest, AgreementSummary, ChargeRequest,
     CheckoutSession, CheckoutSessionRequest, CheckoutStatus, Consent, ConsentRecord, Customer,
     Integration, IntegrationContract, PaymentMethodCharge, Ping, Plan, PlanRequest, PlanUpdate,
-    Refund, RefundList, RefundRequest, StoredPaymentMethod, Transaction, TransactionListParams,
-    TransactionPage, WebhookEndpoint, WebhookEndpointRequest,
+    Refund, RefundList, RefundRequest, SkipPayerField, StoredPaymentMethod, Transaction,
+    TransactionListParams, TransactionPage, WebhookEndpoint, WebhookEndpointRequest,
 };
 pub use webhooks::{
     verify_webhook, AgreementEventData, ChargeEventData, ChargeEventPaymentMethod,

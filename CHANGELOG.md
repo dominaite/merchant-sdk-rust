@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- New `CheckoutSessionRequest::skip_payer_fields` and the `SkipPayerField` enum. They list the
+  payer fields the checkout widget must not ask for. The field goes on the wire as
+  `skipPayerFields` and is left out when unset or empty. The gateway change is live on dev and
+  reaches production later.
+- `save_card` docs: `Some(false)` now also hides the checkout's save-card checkbox, and
+  `Some(true)` pre-ticks and hides it.
+
 ## 0.7.0
 
 ### Breaking

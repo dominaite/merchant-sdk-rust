@@ -460,6 +460,26 @@ identity: the same key with a different integration is `IDEMPOTENCY_KEY_REUSED`.
 Browser events are for the payer's screen only. Mark the order paid only from the
 `payment.succeeded` webhook or a `get_status` read, exactly as with the widget.
 
+## Skip payer fields
+
+The widget asks the payer for the fields you did not send in `customer`. To leave some out, list
+them with `skip_payer_fields`. The values are `SkipPayerField::FirstName`, `LastName`, `Phone`,
+`Address`, `City`, `PostalCode` and `State`. Fields you do send are hidden anyway, so list only
+the ones you do not have.
+
+```rust
+use dominaite::SkipPayerField;
+
+let request = CheckoutSessionRequest::new(2500, "EUR", "order-1042", key)
+    .customer(Customer::new().email("ana@example.com"))
+    .skip_payer_fields(SkipPayerField::ALL);
+```
+
+Email cannot be skipped on a card payment: send `customer.email`, or the widget asks for it.
+With all seven listed and `customer.email` sent, the widget asks only for the card. This is for
+the widget only; card fields never ask for these. An unset or empty list sends no field. The API
+refuses any other value with 400 `INVALID_SELECTION`.
+
 ## Stored payment methods (recurring)
 
 A session can ask the payer to save their card for later. Set `save_card(true)` on the request;
@@ -470,6 +490,11 @@ before (the flag is omitted, not sent as `false`).
 let request = CheckoutSessionRequest::new(2500, "EUR", "order-1042", key).save_card(true);
 let session = client.create_checkout_session(&request)?;
 ```
+
+`save_card(true)` says the cardholder agreed on your page: the checkout's own save-card
+checkbox is pre-ticked and hidden. `save_card(false)` makes a one-off payment and hides that
+checkbox, so the payer is never offered card saving. Leave it unset for a one-off payment where
+the checkout shows the checkbox. The gateway forces it on when you send an `agreement_id`.
 
 Once that session is paid, `get_status` carries a `stored_payment_method`: an id, the brand,
 the last four digits, the expiry and a status (`active`, `revoked`, `expired` or `retired`). A

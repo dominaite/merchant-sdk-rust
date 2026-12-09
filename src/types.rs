@@ -197,15 +197,31 @@ pub struct CheckoutSessionRequest {
     /// characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Ask the gateway to keep the card on file once this payment is approved, so
-    /// you can charge it again later with
+    /// `Some(true)` asks the checkout to save the payer's card for later charges
+    /// you start with
     /// [`Client::charge_payment_method`](crate::Client::charge_payment_method).
+    /// You are asserting that the cardholder agreed on your page: the checkout's
+    /// own save-card checkbox is pre-ticked and hidden. `Some(false)` makes a
+    /// one-off payment and hides that checkbox, so the payer is never offered
+    /// card saving. `None` sends no field, for a one-off payment where the
+    /// checkout shows the checkbox. The gateway forces it on when
+    /// `agreement_id` is sent.
+    ///
     /// The stored method shows up on [`CheckoutStatus::stored_payment_method`]
     /// after the payment succeeds; a declined first payment stores nothing. The
     /// card details themselves never reach you: you get an id, a brand and the
     /// last four digits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_card: Option<bool>,
+    /// Payer fields the checkout widget must not ask for, even when you do not
+    /// send them in `customer`. Fields you do send are hidden anyway, so list
+    /// only the ones you do not have. Email cannot be skipped on a card
+    /// payment: send `customer.email`, or the widget asks for it. With all
+    /// seven listed and `customer.email` sent, the widget asks only for the
+    /// card. Widget only: card fields never ask for these. `None` or an empty
+    /// list sends no field.
+    #[serde(skip_serializing_if = "skip_payer_fields_is_empty")]
+    pub skip_payer_fields: Option<Vec<SkipPayerField>>,
     /// How the payer enters the card: [`Integration::Widget`] (the default when
     /// `None`) or [`Integration::Fields`], card fields in your own page. Card
     /// fields are enabled per merchant on request; asking for them on an account
@@ -285,6 +301,7 @@ impl CheckoutSessionRequest {
             theme: None,
             description: None,
             save_card: None,
+            skip_payer_fields: None,
             integration: None,
             verify_only: None,
             agreement_id: None,
@@ -329,6 +346,13 @@ impl CheckoutSessionRequest {
     /// [`CheckoutSessionRequest::save_card`].
     pub fn save_card(mut self, value: bool) -> Self {
         self.save_card = Some(value);
+        self
+    }
+
+    /// Sets the payer fields the widget must not ask for. See
+    /// [`CheckoutSessionRequest::skip_payer_fields`].
+    pub fn skip_payer_fields(mut self, fields: impl IntoIterator<Item = SkipPayerField>) -> Self {
+        self.skip_payer_fields = Some(fields.into_iter().collect());
         self
     }
 
@@ -428,6 +452,44 @@ pub struct CheckoutSession {
     /// body. `None` when the API sent neither.
     #[serde(skip)]
     pub request_id: Option<String>,
+}
+
+fn skip_payer_fields_is_empty(value: &Option<Vec<SkipPayerField>>) -> bool {
+    value.as_ref().is_none_or(Vec::is_empty)
+}
+
+/// A payer field the checkout widget can leave out. Email is not in this list:
+/// it cannot be skipped on a card payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SkipPayerField {
+    /// `firstName`.
+    FirstName,
+    /// `lastName`.
+    LastName,
+    /// `phone`.
+    Phone,
+    /// `address`.
+    Address,
+    /// `city`.
+    City,
+    /// `postalCode`.
+    PostalCode,
+    /// `state`.
+    State,
+}
+
+impl SkipPayerField {
+    /// All seven values, in the order the gateway lists them.
+    pub const ALL: [SkipPayerField; 7] = [
+        SkipPayerField::FirstName,
+        SkipPayerField::LastName,
+        SkipPayerField::Phone,
+        SkipPayerField::Address,
+        SkipPayerField::City,
+        SkipPayerField::PostalCode,
+        SkipPayerField::State,
+    ];
 }
 
 /// How the payer enters the card on a checkout session.
