@@ -512,6 +512,20 @@ pub mod auth_error_code {
     pub const AUTHORIZATION: [&str; 1] = [INSUFFICIENT_SCOPE];
 }
 
+/// The code the API answers with when a request names an API version it does
+/// not know.
+pub mod versioning_error_code {
+    /// HTTP 400, [`Error::Api`](crate::Error::Api): the `Dominaite-Version`
+    /// header held a value that is not a known API version. Nothing ran.
+    /// `error.params.requested` and `error.params.supported` in the raw body
+    /// say what was sent and what is known. Never retryable: send a supported
+    /// version, or no header. This crate does not send that header.
+    pub const UNSUPPORTED_API_VERSION: &str = "UNSUPPORTED_API_VERSION";
+
+    /// The whole vocabulary, in the order the contract lists it.
+    pub const ALL: [&str; 1] = [UNSUPPORTED_API_VERSION];
+}
+
 /// The codes an HTTP 429 carries, on [`Error::RateLimited`]. Wait for
 /// `retry_after_seconds`, then send the same request again with the SAME
 /// idempotency key.
