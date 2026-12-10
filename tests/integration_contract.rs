@@ -37,7 +37,7 @@ fn the_contract_is_a_get_that_reads_the_version_and_the_vocabularies() {
         .expect("the contract");
 
     assert_eq!(contract.version, projection["version"]);
-    assert_eq!(contract.version, "2026-09-16");
+    assert_eq!(contract.version, "2026-10-17");
     assert_eq!(
         serde_json::to_value(&contract.statuses).expect("serializes"),
         projection["statuses"]

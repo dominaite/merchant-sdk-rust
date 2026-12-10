@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The SDK knows the error code `UNSUPPORTED_API_VERSION` (400, not retried), from contract
+  version 2026-10-17: `versioning_error_code::UNSUPPORTED_API_VERSION`. It arrives as `Error::Api`.
+
 ## 0.8.0
 
 - New `CheckoutSessionRequest::skip_payer_fields` and the `SkipPayerField` enum. They list the
