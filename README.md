@@ -855,8 +855,9 @@ let client = Client::new(
     std::env::var("DOMINAITE_BASE_URL")?,
 )?;
 
-// Derived from your sale (the receipt or basket id), never per attempt.
-let key = IdempotencyKey::for_order("terminal", "receipt-1042", 10100, "EUR")?;
+// Derived from your sale and its attempt number: the order id carries the attempt, so
+// receipt-1042-a1 is attempt 1 of this sale.
+let key = IdempotencyKey::for_order("terminal", "receipt-1042-a1", 10100, "EUR")?;
 let request = TerminalPaymentRequest::new("T0001234", 10100, "EUR", key) // 10100 = 101.00 EUR
     .reference("receipt-1042"); // optional, your own reference
 
@@ -883,7 +884,7 @@ match client.create_terminal_payment(&request) {
             | terminal_payment_status::CANCELLED => {
                 // What the terminal reported. Read result.transaction before you take another
                 // payment: a payment record that shows a charge wins. A new attempt needs a
-                // NEW idempotency key.
+                // NEW idempotency key: the next number, receipt-1042-a2.
             }
             terminal_payment_status::UNKNOWN => {
                 // The terminal may have charged the card. Do NOT charge again by any other
@@ -901,8 +902,10 @@ The three calls:
 
 - `create_terminal_payment(&TerminalPaymentRequest)` answers the new payment in status `pending`
   (HTTP 201). The request is `TerminalPaymentRequest::new(tid, amount, currency, key)` and
-  `.reference(..)`. The `Idempotency-Key` is required and signed. Derive it from your sale, never
-  per attempt. The same key with the same body answers the same payment (HTTP 200) and never
+  `.reference(..)`. The `Idempotency-Key` is required and signed. Derive it from your sale and its attempt
+  number, never at random per call. A retry of the same attempt (network error, 5xx) sends the
+  same key. A new attempt uses the next number. Store the attempt count with the sale, so a crash
+  cannot reuse or skip one. The same key with the same body answers the same payment (HTTP 200) and never
   starts a second one, so the client retries this call after a network failure or a 5xx, with
   one exception: `IDENTITY_UNAVAILABLE` (503) is the route's own answer and is never sent
   again, and a new attempt needs a new key. A new key always starts a new payment. `amount` is minor units, like a checkout session.

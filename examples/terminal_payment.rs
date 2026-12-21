@@ -61,7 +61,8 @@ fn run(
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or(0)
     );
-    let key = IdempotencyKey::for_order("terminal", &receipt, amount, currency)?;
+    // The order id carries the attempt: -a1 is attempt 1 of this sale, a new attempt is -a2.
+    let key = IdempotencyKey::for_order("terminal", &format!("{receipt}-a1"), amount, currency)?;
     let payment = client.create_terminal_payment(
         &TerminalPaymentRequest::new(tid, amount, currency, key).reference(&receipt),
     )?;
