@@ -935,7 +935,9 @@ card and we do not know yet. Do not charge the customer again by any other way (
 another terminal, cash) until you know. Read the payment again later: it can still move to
 `approved` or `declined`. `declined`, `expired` and `cancelled` say what the terminal reported
 (no charge, or no app took the request). They do not prove the card was not charged: if
-`transaction` shows a charge, the payment record wins.
+`transaction` shows a charge, the payment record wins. `transaction.status` is the payment
+record's status (`pending`, `processing`, `succeeded`, `failed`, `refunded`, ...), not a terminal
+payment status: a paid sale reads `succeeded`, never `approved`.
 
 The routes answer these codes as `Error::Api` with the status and code set, all in
 `dominaite::terminal_payment_error_code`:
@@ -944,10 +946,11 @@ The routes answer these codes as `Error::Api` with the status and code set, all 
 |---|---|---|
 | `TERMINAL_BUSY` | 409 | Another request on this terminal is pending or claimed. Read your own earlier attempt, or retry with the **same** key once it ended, for at most 390 seconds. The client never retries it. |
 | `TERMINAL_NOT_FOUND` | 404 | No terminal of yours with this TID, or at another location than your key. |
-| `TERMINAL_NOT_IN_POS_MODE` | 409 | The terminal does not take payments from the Dominaite POS app. |
-| `TERMINAL_PAYMENT_CURRENCY_MISMATCH` | 422 | The currency is not the one the terminal takes. |
-| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app cannot take the request. It was created and cancelled. Fix the cause, then use a **new** key. |
-| `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached. The request was cancelled. Use a **new** key. The client does not retry it. |
+| `TERMINAL_NOT_IN_POS_MODE` | 409 | The terminal does not take payments from the Dominaite POS app (it runs in its own cash register mode). |
+| `TERMINAL_PAYMENT_CURRENCY_MISMATCH` | 422 | The currency is not the one the terminal takes, or its currency is not known yet. |
+| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES` | 409 | The app cannot take the request. It was created and cancelled. Fix the cause, then use a **new** key. |
+| `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app showed no sign of life for 2 minutes (off, asleep or no network). The request was cancelled. If the terminal was only asleep, wake it and retry at once with a **new** key. Otherwise check first that it is on with the app open. |
+| `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached on our side. The request was cancelled. Try again with a **new** key. The client does not retry it. |
 | `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account. |
 | `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another TID, amount, currency or reference. |

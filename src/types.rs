@@ -1533,9 +1533,11 @@ pub struct TerminalPaymentTransaction {
     /// key to refund the sale.
     #[serde(default)]
     pub id: String,
-    /// One of the [`terminal_payment_status`] constants, or a value this SDK
-    /// does not know yet: the payment record's status now. For money, it wins
-    /// over [`TerminalPayment::status`].
+    /// The payment record's own status now: one of the [`status`] constants
+    /// (`pending`, `processing`, `succeeded`, `failed`, `refunded`, ...), or a
+    /// value this SDK does not know yet. It is NOT a [`terminal_payment_status`]
+    /// value: a paid sale reads `succeeded`, never `approved`. For money, it
+    /// wins over [`TerminalPayment::status`].
     #[serde(default)]
     pub status: String,
     /// ISO 8601 UTC, when the request was linked to the payment record.

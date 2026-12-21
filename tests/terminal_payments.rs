@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use dominaite::{
-    sign_request, terminal_payment_error_code, terminal_payment_status, Client, Error,
+    sign_request, status, terminal_payment_error_code, terminal_payment_status, Client, Error,
     IdempotencyKey, PaymentEventData, SignRequest, TerminalPaymentRequest,
     WaitForTerminalPaymentOptions, WebhookEvent, TERMINAL_PAYMENTS_PATH,
 };
@@ -262,7 +262,7 @@ fn a_read_carries_the_result_and_the_linked_transaction() {
     let server = MockServer::start(vec![payment_reply(
         200,
         "approved",
-        r#","claimedAt":"2026-12-02T10:00:05Z","completedAt":"2026-12-02T10:00:40Z","result":{"resultCode":"00","authorizationCode":"123456","maskedPan":"411111******1111","cardScheme":"VISA","terminalTransactionId":"tt-9","message":"APPROVED"},"transaction":{"id":"11111111-1111-4111-8111-111111111111","status":"approved","linkedAt":"2026-12-02T10:00:41Z"}"#,
+        r#","claimedAt":"2026-12-02T10:00:05Z","completedAt":"2026-12-02T10:00:40Z","result":{"resultCode":"00","authorizationCode":"123456","maskedPan":"411111******1111","cardScheme":"VISA","terminalTransactionId":"tt-9","message":"APPROVED"},"transaction":{"id":"11111111-1111-4111-8111-111111111111","status":"succeeded","linkedAt":"2026-12-02T10:00:41Z"}"#,
     )]);
 
     let payment = client_for(&server)
@@ -284,7 +284,7 @@ fn a_read_carries_the_result_and_the_linked_transaction() {
     assert_eq!(result.message.as_deref(), Some("APPROVED"));
     let transaction = payment.transaction.expect("a linked transaction");
     assert_eq!(transaction.id, "11111111-1111-4111-8111-111111111111");
-    assert_eq!(transaction.status, "approved");
+    assert_eq!(transaction.status, status::SUCCEEDED);
     assert_eq!(transaction.linked_at, "2026-12-02T10:00:41Z");
 }
 

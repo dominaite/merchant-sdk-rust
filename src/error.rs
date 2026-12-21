@@ -338,7 +338,7 @@ pub mod terminal_payment_error_code {
     /// bound to. Nothing was created.
     pub const TERMINAL_NOT_FOUND: &str = "TERMINAL_NOT_FOUND";
     /// HTTP 409, create: the terminal does not take payments from the Dominaite
-    /// POS app. Nothing was created.
+    /// POS app (it runs in its own cash register mode). Nothing was created.
     pub const TERMINAL_NOT_IN_POS_MODE: &str = "TERMINAL_NOT_IN_POS_MODE";
     /// HTTP 409, create: another request on this terminal is pending or claimed.
     /// Nothing was created. If that request is your own earlier attempt at this
@@ -346,8 +346,9 @@ pub mod terminal_payment_error_code {
     /// once it ended, for at most 390 seconds. The client never retries it for
     /// you.
     pub const TERMINAL_BUSY: &str = "TERMINAL_BUSY";
-    /// HTTP 422, create: the currency is not the one the terminal takes.
-    /// Nothing was created.
+    /// HTTP 422, create: the currency is not the one the terminal takes, or the
+    /// terminal's currency is not known yet. The message names the terminal's
+    /// currency when it is known. Nothing was created.
     pub const TERMINAL_PAYMENT_CURRENCY_MISMATCH: &str = "TERMINAL_PAYMENT_CURRENCY_MISMATCH";
     /// HTTP 403, create: terminal payments are not switched on for the
     /// terminal's location. An Owner or Admin of your account switches them on
@@ -362,13 +363,15 @@ pub mod terminal_payment_error_code {
     /// terminal. The request was created and at once cancelled; the same key
     /// replays it. Use a new key after only one app is left.
     pub const TERMINAL_PAYMENT_MULTIPLE_DEVICES: &str = "TERMINAL_PAYMENT_MULTIPLE_DEVICES";
-    /// HTTP 409, create: the app on the terminal is not connected. The request
-    /// was created and at once cancelled; the same key replays it. Use a new key
-    /// once the app is online.
+    /// HTTP 409, create: the app on the terminal has shown no sign of life for
+    /// 2 minutes, so it is off, asleep or without network. The request was
+    /// created and at once cancelled; the same key replays it. Try again with a
+    /// NEW key: at once if the terminal was only asleep and you woke it,
+    /// otherwise after staff checked that it is on with the app open.
     pub const TERMINAL_PAYMENT_DEVICE_OFFLINE: &str = "TERMINAL_PAYMENT_DEVICE_OFFLINE";
     /// HTTP 503, create: the terminal could not be reached on our side. The
     /// request was cancelled and no app can take it; the same key replays it.
-    /// Try again with a NEW key. The client does not retry it, and it arrives as
+    /// Try again with a new key. The client does not retry it, and it arrives as
     /// [`Error::Api`](crate::Error::Api), not as a transport error.
     pub const IDENTITY_UNAVAILABLE: &str = "IDENTITY_UNAVAILABLE";
     /// HTTP 404, read: no request with this id under your account, or a request
@@ -389,7 +392,7 @@ pub mod terminal_payment_error_code {
     pub const INSUFFICIENT_SCOPE: &str = "INSUFFICIENT_SCOPE";
     /// HTTP 503, create: the location settings, the currency rules or your
     /// account could not be read. Nothing was created. The client retries it
-    /// with the SAME key; give up after about five minutes.
+    /// with the SAME key after a few seconds; give up after about five minutes.
     pub const SERVICE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";
 
     /// The whole vocabulary, in the order the canonical contract lists it. An
