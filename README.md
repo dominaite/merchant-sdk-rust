@@ -951,7 +951,7 @@ The routes answer these codes as `Error::Api` with the status and code set, all 
 | `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES` | 409 | The app cannot take the request. It was created and cancelled. Fix the cause, then use a **new** key. |
 | `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app showed no sign of life for 2 minutes (off, asleep or no network). The request was cancelled. If the terminal was only asleep, wake it and retry at once with a **new** key. Otherwise check first that it is on with the app open. |
 | `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached on our side. The request was cancelled. Try again with a **new** key. The client does not retry it. |
-| `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account. |
+| `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account, or a request at another location than your key's. |
 | `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another TID, amount, currency or reference. |
 
@@ -1077,7 +1077,7 @@ spell unset values as explicit `null`; they read as `None`, the same as a missin
 
 On a payment taken on a terminal that you started with `create_terminal_payment`,
 `payment.succeeded` and `payment.failed` carry `terminal_payment` (`id`, `terminal_reference` and
-`reference`, `None` when you sent none). It is `None` on every other event, so check it before
+`reference`; each is `None` when the delivery sent none or a null). It is `None` on every other event, so check it before
 you read it.
 
 `event.charge_data()` types `data` on `charge.*` events as `ChargeEventData` (`charge_id`, then

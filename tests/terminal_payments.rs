@@ -871,9 +871,12 @@ fn a_payment_event_of_a_terminal_sale_carries_terminal_payment_and_parses_withou
     let terminal_payment = data_of(&with_object)
         .terminal_payment
         .expect("the terminalPayment object");
-    assert_eq!(terminal_payment.id, PAYMENT_ID);
+    assert_eq!(terminal_payment.id.as_deref(), Some(PAYMENT_ID));
     assert_eq!(terminal_payment.reference.as_deref(), Some("receipt-1042"));
-    assert_eq!(terminal_payment.terminal_reference, "TP0123456789ABCDEF");
+    assert_eq!(
+        terminal_payment.terminal_reference.as_deref(),
+        Some("TP0123456789ABCDEF")
+    );
 
     // The reference is null when the register sent none.
     let no_reference = payment_event(&format!(
@@ -890,4 +893,28 @@ fn a_payment_event_of_a_terminal_sale_carries_terminal_payment_and_parses_withou
         data_of(&payment_event(r#","terminalPayment":null"#)).terminal_payment,
         None
     );
+}
+
+#[test]
+fn a_terminal_payment_object_with_null_members_still_types_the_whole_event() {
+    // Webhooks send explicit nulls, and every member of the object is optional.
+    let event = WebhookEvent::parse(&format!(
+        r#"{{"id":"7f9c24e5-1d1f-4c0a-9b6c-2f3a4d5e6f70","type":"payment.failed","apiVersion":"2026-09-25","createdAt":"2026-12-02T10:00:00Z","data":{{"transactionId":"11111111-1111-4111-8111-111111111111","status":"failed","terminalPayment":{{"id":"{PAYMENT_ID}","reference":null,"terminalReference":null}}}}}}"#
+    ))
+    .expect("a valid envelope");
+
+    let data = event.payment_data().expect("typed payment data");
+    assert_eq!(data.transaction_id, "11111111-1111-4111-8111-111111111111");
+    assert_eq!(data.status, "failed");
+    let terminal_payment = data.terminal_payment.expect("the terminalPayment object");
+    assert_eq!(terminal_payment.id.as_deref(), Some(PAYMENT_ID));
+    assert_eq!(terminal_payment.reference, None);
+    assert_eq!(terminal_payment.terminal_reference, None);
+
+    let all_null = WebhookEvent::parse(
+        r#"{"id":"7f9c24e5-1d1f-4c0a-9b6c-2f3a4d5e6f70","type":"payment.failed","apiVersion":"2026-09-25","createdAt":"2026-12-02T10:00:00Z","data":{"transactionId":"t","status":"failed","terminalPayment":{"id":null,"reference":null,"terminalReference":null}}}"#,
+    )
+    .unwrap();
+    let empty = all_null.payment_data().expect("typed").terminal_payment;
+    assert_eq!(empty.expect("object").id, None);
 }

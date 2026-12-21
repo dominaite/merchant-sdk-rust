@@ -396,9 +396,10 @@ pub struct PaymentEventData {
 #[serde(rename_all = "camelCase")]
 pub struct PaymentEventTerminalPayment {
     /// The same id as on the terminal payment's read
-    /// ([`TerminalPayment::id`](crate::TerminalPayment::id)).
+    /// ([`TerminalPayment::id`](crate::TerminalPayment::id)). `None` when the
+    /// delivery sent none or a null.
     #[serde(default)]
-    pub id: String,
+    pub id: Option<String>,
     /// The reference your register sent with the terminal payment. `None` when
     /// it sent none.
     #[serde(default)]
@@ -406,8 +407,9 @@ pub struct PaymentEventTerminalPayment {
     /// `TP` and 16 characters: the invoice number the terminal used for the
     /// sale. The same value as
     /// [`TerminalPayment::terminal_reference`](crate::TerminalPayment::terminal_reference).
+    /// `None` when the delivery sent none or a null.
     #[serde(default)]
-    pub terminal_reference: String,
+    pub terminal_reference: Option<String>,
 }
 
 /// `data` on a `charge.*` event, from [`WebhookEvent::charge_data`]: a charge
