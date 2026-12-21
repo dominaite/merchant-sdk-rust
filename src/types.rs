@@ -1609,7 +1609,7 @@ pub struct TerminalPayment {
     /// `TERMINAL_PAYMENT_DEVICE_OFFLINE` or `IDENTITY_UNAVAILABLE`, or a value
     /// this SDK does not know yet. `None` when the API sent none (or sent
     /// something that is not a string). See
-    /// [`terminal_payment_error_code::retry_with_new_key`].
+    /// [`crate::terminal_payment_error_code::retry_with_new_key`].
     #[serde(default, deserialize_with = "string_or_none")]
     pub cancel_reason: Option<String>,
 
