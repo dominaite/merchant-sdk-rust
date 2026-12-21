@@ -16,7 +16,7 @@ through. A git dependency works today:
 
 ```toml
 [dependencies]
-dominaite = { git = "https://github.com/dominaite/merchant-sdk-rust", tag = "v0.7.0" }
+dominaite = { git = "https://github.com/dominaite/merchant-sdk-rust", tag = "v0.8.0" }
 ```
 
 To work on the SDK itself:
@@ -92,7 +92,7 @@ Everything below is copy-paste. It assumes an empty directory and nothing instal
 
 ```sh
 cargo new my-checkout && cd my-checkout
-cargo add --git https://github.com/dominaite/merchant-sdk-rust --tag v0.7.0 dominaite
+cargo add --git https://github.com/dominaite/merchant-sdk-rust --tag v0.8.0 dominaite
 ```
 
 Set your credentials and the environment you are pointing at:
@@ -469,6 +469,26 @@ identity: the same key with a different integration is `IDEMPOTENCY_KEY_REUSED`.
 Browser events are for the payer's screen only. Mark the order paid only from the
 `payment.succeeded` webhook or a `get_status` read, exactly as with the widget.
 
+## Skip payer fields
+
+The widget asks the payer for the fields you did not send in `customer`. To leave some out, list
+them with `skip_payer_fields`. The values are `SkipPayerField::FirstName`, `LastName`, `Phone`,
+`Address`, `City`, `PostalCode` and `State`. Fields you do send are hidden anyway, so list only
+the ones you do not have.
+
+```rust
+use dominaite::SkipPayerField;
+
+let request = CheckoutSessionRequest::new(2500, "EUR", "order-1042", key)
+    .customer(Customer::new().email("ana@example.com"))
+    .skip_payer_fields(SkipPayerField::ALL);
+```
+
+Email cannot be skipped on a card payment: send `customer.email`, or the widget asks for it.
+With all seven listed and `customer.email` sent, the widget asks only for the card. This is for
+the widget only; card fields never ask for these. An unset or empty list sends no field. The API
+refuses any other value with 400 `INVALID_SELECTION`.
+
 ## Stored payment methods (recurring)
 
 A session can ask the payer to save their card for later. Set `save_card(true)` on the request;
@@ -479,6 +499,11 @@ before (the flag is omitted, not sent as `false`).
 let request = CheckoutSessionRequest::new(2500, "EUR", "order-1042", key).save_card(true);
 let session = client.create_checkout_session(&request)?;
 ```
+
+`save_card(true)` says the cardholder agreed on your page: the checkout's own save-card
+checkbox is pre-ticked and hidden. `save_card(false)` makes a one-off payment and hides that
+checkbox, so the payer is never offered card saving. Leave it unset for a one-off payment where
+the checkout shows the checkbox. The gateway forces it on when you send an `agreement_id`.
 
 Once that session is paid, `get_status` carries a `stored_payment_method`: an id, the brand,
 the last four digits, the expiry and a status (`active`, `revoked`, `expired` or `retired`). A
@@ -1302,7 +1327,7 @@ on the calls that return `()` (the DELETE routes).
 | `Error::RateLimited { retry_after_seconds, code, .. }` | 429. The platform allows 60 requests per minute per API key and 120 per minute per IP (`code` `RATE_LIMIT_EXCEEDED`). The charge route has two limits of its own: `CHARGE_VELOCITY_EXCEEDED` and `CHARGE_DECLINE_RATE_EXCEEDED` (constants in `dominaite::rate_limit_error_code`). | Wait `retry_after_seconds` (or back off yourself when it is `None`), then send the request again with the **same** idempotency key. Never auto-retried: `is_retryable()` is false. |
 | `Error::Charge { status, code, charge, transaction_id, .. }` | `charge_payment_method` got an error code instead of a charge: a 4xx other than 400, 401, 403 and 429 (for example 404 `PAYMENT_METHOD_NOT_FOUND`, 409, 422), a 502 or a 503. | Branch on `code` (see [Stored payment methods](#stored-payment-methods-recurring)). `CHARGE_OUTCOME_UNKNOWN` carries the `transaction_id` to poll; never retry it under a new key. |
 | `Error::Revoke { status, code, .. }` | `revoke_payment_method` was refused: 502 `UPSTREAM_CONTRACT_ERROR` or 503 `MERCHANT_API_UNAVAILABLE`. Nothing changed. | Retry later on 503; contact support on 502. |
-| `Error::Api { status, code, .. }` | Any other rejecting or unexpected response. `code` carries the API's machine-readable reason when it sent one, e.g. `IDEMPOTENCY_KEY_REQUIRED` on a 400, `STOREFRONT_NOT_WHITELISTED` on a 409, every refund code (see [Refunds](#refunds)) and every terminal payment code (see [Register payments](#register-payments-terminal-payments)). | Inspect `status` and `code`. `raw` keeps the whole envelope, with `error.validationErrors` and `error.params`. A 404 from `get_status` is an unknown transaction id. |
+| `Error::Api { status, code, .. }` | Any other rejecting or unexpected response. `code` carries the API's machine-readable reason when it sent one, e.g. `IDEMPOTENCY_KEY_REQUIRED` on a 400, `STOREFRONT_NOT_WHITELISTED` on a 409, `UNSUPPORTED_API_VERSION` on a 400 (`dominaite::versioning_error_code`; the crate does not send a `Dominaite-Version` header), every refund code (see [Refunds](#refunds)) and every terminal payment code (see [Register payments](#register-payments-terminal-payments)). | Inspect `status` and `code`. `raw` keeps the whole envelope, with `error.validationErrors` and `error.params`. A 404 from `get_status` is an unknown transaction id. |
 | `Error::Validation { .. }` | Bad arguments (non-positive amount, missing field, malformed key id). | Fix the call; nothing was sent. |
 
 Refusal codes on `Error::Refusal`:

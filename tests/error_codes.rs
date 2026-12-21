@@ -1,7 +1,7 @@
 //! Pins the crate's error-code constants against the gateway's code list.
 //!
 //! The wire fixture (`merchant-api-wire-contract.json`, refreshed from the live
-//! contract) carries six `errorCodes` groups. Every code in it must have a
+//! contract) carries seven `errorCodes` groups. Every code in it must have a
 //! constant here. The charge, recurring, refund and webhook vocabularies have
 //! no group in the fixture, so they are pinned to literal lists taken from the
 //! contract's route outcomes.
@@ -13,7 +13,7 @@ use serde_json::Value;
 use dominaite::{
     auth_error_code, charge_error_code, rate_limit_error_code, recurring_error_code,
     refund_error_code, revoke_error_code, session_error_code, transient_error_code,
-    validation_error_code, webhook_error_code,
+    validation_error_code, versioning_error_code, webhook_error_code,
 };
 
 const WIRE: &str = include_str!("merchant-api-wire-contract.json");
@@ -51,6 +51,7 @@ fn every_constant() -> BTreeSet<&'static str> {
     all.extend(validation_error_code::ALL);
     all.insert(validation_error_code::VALIDATION_ERROR);
     all.extend(transient_error_code::ALL);
+    all.extend(versioning_error_code::ALL);
     all.extend(auth_error_code::AUTHENTICATION);
     all.extend(auth_error_code::AUTHORIZATION);
     all.insert(auth_error_code::VERIFY_ONLY_NOT_ENABLED);
@@ -88,6 +89,15 @@ fn the_storefront_constants_match_the_fixture_in_order() {
 #[test]
 fn the_transient_constants_match_the_fixture_in_order() {
     assert_eq!(transient_error_code::ALL.to_vec(), codes("transient"));
+}
+
+#[test]
+fn the_versioning_constants_match_the_fixture_in_order() {
+    assert_eq!(versioning_error_code::ALL.to_vec(), codes("versioning"));
+    assert_eq!(
+        group("versioning"),
+        vec![("UNSUPPORTED_API_VERSION".to_string(), 400)]
+    );
 }
 
 #[test]

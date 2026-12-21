@@ -60,7 +60,8 @@ pub use client::{
 pub use error::{
     auth_error_code, charge_error_code, rate_limit_error_code, recurring_error_code,
     refund_error_code, revoke_error_code, session_error_code, terminal_payment_error_code,
-    transient_error_code, validation_error_code, webhook_error_code, Error, Result,
+    transient_error_code, validation_error_code, versioning_error_code, webhook_error_code, Error,
+    Result,
 };
 pub use idempotency::IdempotencyKey;
 pub use money::{currency_exponent, to_minor_units};
@@ -72,10 +73,10 @@ pub use types::{
     transaction_type, wallet_type, webhook_endpoint_status, Agreement, AgreementRequest,
     AgreementSummary, ChargeRequest, CheckoutSession, CheckoutSessionRequest, CheckoutStatus,
     Consent, ConsentRecord, Customer, Integration, IntegrationContract, PaymentMethodCharge, Ping,
-    Plan, PlanRequest, PlanUpdate, Refund, RefundList, RefundRequest, StoredPaymentMethod,
-    TerminalPayment, TerminalPaymentRequest, TerminalPaymentResult, TerminalPaymentTransaction,
-    Transaction, TransactionListParams, TransactionPage, WaitForTerminalPaymentOptions,
-    WebhookEndpoint, WebhookEndpointRequest,
+    Plan, PlanRequest, PlanUpdate, Refund, RefundList, RefundRequest, SkipPayerField,
+    StoredPaymentMethod, TerminalPayment, TerminalPaymentRequest, TerminalPaymentResult,
+    TerminalPaymentTransaction, Transaction, TransactionListParams, TransactionPage,
+    WaitForTerminalPaymentOptions, WebhookEndpoint, WebhookEndpointRequest,
 };
 pub use webhooks::{
     verify_webhook, AgreementEventData, ChargeEventData, ChargeEventPaymentMethod,

@@ -127,6 +127,13 @@
         "httpStatus": 400,
         "retry": null
       }
+    ],
+    "versioning": [
+      {
+        "code": "UNSUPPORTED_API_VERSION",
+        "httpStatus": 400,
+        "retry": false
+      }
     ]
   },
   "idempotency": {
@@ -164,7 +171,8 @@
     "go",
     "php",
     "csharp",
-    "rust"
+    "rust",
+    "java"
   ],
   "sessionsPath": "/merchant-api/checkout/sessions",
   "statusPathTemplate": "/merchant-api/checkout/sessions/{transactionId}",
@@ -181,7 +189,7 @@
     "abandoned"
   ],
   "validationHttpStatus": 400,
-  "version": "2026-09-16",
+  "version": "2026-10-17",
   "wallets": {
     "enablementSetups": [
       "widget",

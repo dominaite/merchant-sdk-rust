@@ -1,9 +1,11 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## Unreleased
 
 ### Added
 
+- The SDK knows the error code `UNSUPPORTED_API_VERSION` (400, not retried), from contract
+  version 2026-10-17: `versioning_error_code::UNSUPPORTED_API_VERSION`. It arrives as `Error::Api`.
 - Register payments (terminal payments): `Client::create_terminal_payment`,
   `Client::get_terminal_payment` and `Client::wait_for_terminal_payment`. They need a register
   key with the `terminal-payments` scope. `wait_for_terminal_payment` reads with the 25 second
@@ -21,6 +23,15 @@
 - A terminal key refunds the terminal sales its own terminal payments started, through
   `transaction.id`. The README and the doc comments no longer say that a terminal payment cannot
   be refunded.
+
+## 0.8.0
+
+- New `CheckoutSessionRequest::skip_payer_fields` and the `SkipPayerField` enum. They list the
+  payer fields the checkout widget must not ask for. The field goes on the wire as
+  `skipPayerFields` and is left out when unset or empty. The gateway change is live on dev and
+  reaches production later.
+- `save_card` docs: `Some(false)` now also hides the checkout's save-card checkbox, and
+  `Some(true)` pre-ticks and hides it.
 
 ## 0.7.0
 

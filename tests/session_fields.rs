@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dominaite::{
     sign_request, CheckoutSessionRequest, Client, Consent, Error, IdempotencyKey, Integration,
-    SignRequest, SESSIONS_PATH,
+    SignRequest, SkipPayerField, SESSIONS_PATH,
 };
 use serde_json::{json, Value};
 use support::{MockServer, Recorded, Reply};
@@ -174,6 +174,7 @@ fn every_session_field_the_gateway_accepts_has_a_wire_name() {
         .theme("dark")
         .description("Order 1042")
         .save_card(true)
+        .skip_payer_fields(SkipPayerField::ALL)
         .integration(Integration::Widget)
         .verify_only(false)
         .agreement_id(AGREEMENT_ID)
@@ -208,6 +209,7 @@ fn every_session_field_the_gateway_accepts_has_a_wire_name() {
             "locationId",
             "orderReference",
             "saveCard",
+            "skipPayerFields",
             "theme",
             "verifyOnly",
         ]
@@ -319,4 +321,39 @@ fn a_verify_only_status_read_and_an_older_one_both_parse() {
     assert!(!status.verify_only);
     assert_eq!(status.agreement, None);
     assert_eq!(status.sequence, None);
+}
+
+#[test]
+fn skip_payer_fields_go_on_the_wire_in_order() {
+    let server = MockServer::start(vec![create_ok()]);
+    let request = CheckoutSessionRequest::new(2500, "EUR", "order-1042", key())
+        .skip_payer_fields([SkipPayerField::Phone, SkipPayerField::PostalCode]);
+    client_for(&server)
+        .create_checkout_session(&request)
+        .expect("a session");
+
+    let recorded = server.only_request();
+    assert_eq!(
+        recorded.body,
+        r#"{"amount":2500,"currency":"EUR","orderReference":"order-1042","skipPayerFields":["phone","postalCode"]}"#
+    );
+    assert_signed(&recorded);
+}
+
+#[test]
+fn skip_payer_fields_are_absent_when_not_set_or_empty() {
+    for request in [
+        CheckoutSessionRequest::new(2500, "EUR", "order-1042", key()),
+        CheckoutSessionRequest::new(2500, "EUR", "order-1042", key()).skip_payer_fields([]),
+    ] {
+        let server = MockServer::start(vec![create_ok()]);
+        client_for(&server)
+            .create_checkout_session(&request)
+            .expect("a session");
+        let recorded = server.only_request();
+        assert_eq!(
+            recorded.body,
+            r#"{"amount":2500,"currency":"EUR","orderReference":"order-1042"}"#
+        );
+    }
 }
