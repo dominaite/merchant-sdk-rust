@@ -9,12 +9,16 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::{charge_error_code, session_error_code, transient_error_code, Error, Result};
+use crate::error::{
+    charge_error_code, session_error_code, terminal_payment_error_code, transient_error_code,
+    Error, Result,
+};
 use crate::signing::{sign_request, SignRequest};
 use crate::types::{
     Agreement, AgreementRequest, ChargeRequest, CheckoutSession, CheckoutSessionRequest,
     CheckoutStatus, IntegrationContract, PaymentMethodCharge, Ping, Plan, PlanRequest, PlanUpdate,
-    Refund, RefundList, RefundRequest, TransactionListParams, TransactionPage, WebhookEndpoint,
+    Refund, RefundList, RefundRequest, TerminalPayment, TerminalPaymentRequest,
+    TransactionListParams, TransactionPage, WaitForTerminalPaymentOptions, WebhookEndpoint,
     WebhookEndpointRequest,
 };
 
@@ -65,6 +69,24 @@ pub const WEBHOOKS_PATH: &str = "/merchant-api/webhooks";
 /// path only, never the query string.
 pub const TRANSACTIONS_PATH: &str = "/merchant-api/transactions";
 
+/// Terminal payments (register payments): create at this path, read at
+/// `{TERMINAL_PAYMENTS_PATH}/{id}`.
+pub const TERMINAL_PAYMENTS_PATH: &str = "/merchant-api/terminal-payments";
+
+/// The longest hold the terminal payment read accepts, in seconds.
+const TERMINAL_PAYMENT_MAX_WAIT_SECONDS: u8 = 25;
+
+/// A long poll gets this much time on top of its wait, so a timeout shorter than
+/// the wait never cuts it.
+const LONG_POLL_MARGIN: Duration = Duration::from_secs(10);
+
+/// A read of the wait helper that came back sooner than this without a final
+/// status is followed by a pause of up to this long.
+const TERMINAL_PAYMENT_MIN_POLL: Duration = Duration::from_secs(1);
+
+const TERMINAL_PAYMENT_TID_MAX_CHARS: usize = 50;
+const TERMINAL_PAYMENT_REFERENCE_MAX_CHARS: usize = 64;
+
 /// This SDK's version, reported in the User-Agent.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -110,6 +132,9 @@ const RETRY_MAX_DELAY: Duration = Duration::from_secs(8);
 struct RetryPolicy {
     max_retries: u32,
     base_delay: Duration,
+    /// A floor for the timeouts of every attempt of this call, for a long
+    /// poll. The agent's own timeouts are raised to it, never lowered.
+    min_timeout: Option<Duration>,
 }
 
 /// What every `Debug` in this crate prints instead of the API secret.
@@ -207,6 +232,9 @@ impl ClientBuilder {
     /// you supply your own [`ClientBuilder::agent`]; set the timeout on that
     /// agent's config instead.
     ///
+    /// A terminal payment read with `wait_seconds` is not cut by a short
+    /// timeout: that call waits at least `wait_seconds` plus 10 seconds.
+    ///
     /// The timeout applies to each attempt, not to the whole call. With
     /// retries on, one call can take up to (max retries + 1) x timeout, plus
     /// the waits between attempts. See [`ClientBuilder::max_retries`].
@@ -243,6 +271,8 @@ impl ClientBuilder {
 
     /// Replaces the wait between two attempts. Defaults to
     /// [`std::thread::sleep`]. Useful in tests, and to record or cap the waits.
+    /// The pause that [`Client::wait_for_terminal_payment`] takes between two
+    /// quick reads goes through it too.
     pub fn retry_sleep(mut self, sleep: impl Fn(Duration) + Send + Sync + 'static) -> Self {
         self.retry_sleep = Some(Arc::new(sleep));
         self
@@ -375,6 +405,7 @@ impl ClientBuilder {
             retry: RetryPolicy {
                 max_retries: self.max_retries,
                 base_delay: RETRY_BASE_DELAY,
+                min_timeout: None,
             },
             hooks: Hooks {
                 on_warning: self.on_warning,
@@ -416,11 +447,14 @@ struct Hooks {
     seen_notices: Arc<Mutex<Vec<String>>>,
 }
 
-/// What [`Client::send`] learned about an exchange, for the debug line.
+/// One attempt: what [`Client::send`] was asked for beyond the request itself
+/// (`min_timeout`), and what it learned (the rest), for the debug line.
 #[derive(Default)]
 struct Exchange {
     status: Option<u16>,
     request_id: Option<String>,
+    /// The floor for this attempt's timeouts. See [`RetryPolicy::min_timeout`].
+    min_timeout: Option<Duration>,
 }
 
 /// Hand-written so a debug-logged client cannot leak the secret. A derived one
@@ -657,6 +691,7 @@ impl Client {
         let policy = RetryPolicy {
             max_retries: options.attempts - 1,
             base_delay: options.base_delay,
+            min_timeout: None,
         };
         self.checkout_session(request, policy)
     }
@@ -810,7 +845,13 @@ impl Client {
     /// failed refund sends no webhook.
     ///
     /// `transaction_id` is the id [`Client::create_checkout_session`] or
-    /// [`Client::charge_payment_method`] returned. The refund carries the
+    /// [`Client::charge_payment_method`] returned (payments key), or, with a
+    /// terminal key, the [`TerminalPayment::transaction`] id of a terminal
+    /// payment you started with [`Client::create_terminal_payment`]. Each key
+    /// sees only its own kind: the other kind answers 404 `PAYMENT_NOT_FOUND`,
+    /// and so does a terminal sale until the read of the terminal payment shows
+    /// `transaction`. A key bound to one location refunds only the sales of its
+    /// location. The refund carries the
     /// request's required `Idempotency-Key`, signed like a charge: the same key
     /// answers the same refund and never refunds twice, so after a timeout or a
     /// 500 resend it WITH THE SAME KEY. A replay answers 202 with the refund as
@@ -820,7 +861,9 @@ impl Client {
     /// - [`Error::Validation`]: bad arguments; nothing was sent.
     /// - [`Error::Auth`]: wrong credentials, bad signature, clock off, IP not
     ///   allowlisted.
-    /// - [`Error::Forbidden`]: the key does not hold the `payments` scope.
+    /// - [`Error::Forbidden`]: `INSUFFICIENT_SCOPE`, a key that can call no
+    ///   refund route (a reporting key). A payments key and a terminal key
+    ///   (scope `terminal-payments`) both call the refund routes.
     /// - [`Error::Api`]: the gateway refused with one of the
     ///   [`refund_error_code`](crate::refund_error_code) constants, e.g. 422
     ///   `REFUND_AMOUNT_EXCEEDED` or 409 `DUPLICATE_REQUEST`; branch on
@@ -845,8 +888,11 @@ impl Client {
     /// [`Error::Api`] with status 404 and code
     /// [`REFUND_NOT_FOUND`](crate::refund_error_code::REFUND_NOT_FOUND): read it
     /// again for up to 60 seconds. `PAYMENT_NOT_FOUND` (404) is a payment that
-    /// is not yours. Poll at a sane pace; the rate limits of
+    /// is not of the kind your key refunds, or not yours. Poll at a sane pace; the rate limits of
     /// [`Client::get_status`] apply here too.
+    ///
+    /// A 403 `INSUFFICIENT_SCOPE` is a key that can call no refund route (a
+    /// reporting key). A payments key and a terminal key both can.
     pub fn get_refund(&self, transaction_id: &str, refund_id: &str) -> Result<Refund> {
         let transaction_id = normalize_transaction_id(transaction_id)?;
         let refund_id = normalize_opaque_id(
@@ -875,13 +921,196 @@ impl Client {
     ///   [`Client::create_refund`].
     /// - [`Error::Api`]: 404 with code
     ///   [`PAYMENT_NOT_FOUND`](crate::refund_error_code::PAYMENT_NOT_FOUND), a
-    ///   payment that is not yours.
+    ///   payment that is not of the kind your key refunds, or not yours.
     /// - [`Error::RateLimited`] and [`Error::Transport`]: wait, then read again.
     pub fn list_refunds(&self, transaction_id: &str) -> Result<RefundList> {
         let transaction_id = normalize_transaction_id(transaction_id)?;
         let path = format!("{PAYMENTS_PATH}/{transaction_id}/refunds");
         self.request_reply("GET", &path, "", "", "")?
             .object("refund list")
+    }
+
+    /// Asks one of your terminals to take a card payment from your register.
+    /// Answers the new payment in status `pending` (HTTP 201), or the same
+    /// payment on a replay (HTTP 200). Nothing is charged yet: the Dominaite
+    /// POS app on the terminal has 90 seconds to take the request, then the
+    /// customer pays on the terminal. Follow it with
+    /// [`Client::wait_for_terminal_payment`].
+    ///
+    /// Needs a terminal key (scope `terminal-payments`). The request carries the
+    /// required `Idempotency-Key`, signed like a charge. Derive it from YOUR
+    /// sale (the receipt or basket id), never per attempt: the same key with
+    /// the same body answers the same payment and never starts a second one, so
+    /// the client retries this call after a network failure or a 5xx. The one
+    /// exception is `IDENTITY_UNAVAILABLE` (503): it is the route's own answer and
+    /// is never sent again, and a new attempt needs a new key. A new key
+    /// always starts a new payment.
+    ///
+    /// Errors it returns:
+    /// - [`Error::Validation`]: bad arguments; nothing was sent.
+    /// - [`Error::Auth`]: wrong credentials, bad signature, clock off, IP not
+    ///   allowlisted.
+    /// - [`Error::Forbidden`]: `INSUFFICIENT_SCOPE` (the key is not a terminal
+    ///   key) or `TERMINAL_PAYMENTS_NOT_ENABLED` (an Owner or Admin switches
+    ///   terminal payments on per location). Nothing was created.
+    /// - [`Error::Api`]: one of the
+    ///   [`terminal_payment_error_code`](crate::terminal_payment_error_code)
+    ///   codes. `TERMINAL_BUSY` (409) can be retried with the SAME key once the
+    ///   other request ended, or read your own earlier attempt instead; the
+    ///   client never retries it. `TERMINAL_PAYMENT_NO_DEVICE`,
+    ///   `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, `TERMINAL_PAYMENT_DEVICE_OFFLINE`
+    ///   and `IDENTITY_UNAVAILABLE` (503, not retried by the client) mean the
+    ///   request was cancelled: fix the cause, then use a NEW key. A 404 with no
+    ///   code means terminal payments are switched off for the platform.
+    /// - [`Error::RateLimited`]: HTTP 429. Wait, then send it again with the
+    ///   same idempotency key.
+    /// - [`Error::Transport`]: network failure or 5xx, also `SERVICE_UNAVAILABLE`
+    ///   (nothing was created). Send it again WITH the same idempotency key.
+    pub fn create_terminal_payment(
+        &self,
+        request: &TerminalPaymentRequest,
+    ) -> Result<TerminalPayment> {
+        let (idempotency_key, body) = prepare_terminal_payment_request(request)?;
+        let reply = self.send("POST", TERMINAL_PAYMENTS_PATH, "", &body, &idempotency_key)?;
+        // IDENTITY_UNAVAILABLE is a 503 that is the route's own answer: the
+        // request was cancelled and a retry needs a NEW key. The generic 5xx
+        // reading would call it a transport failure and advise the same key.
+        if reply.status == 503
+            && reply.error_code().as_deref()
+                == Some(terminal_payment_error_code::IDENTITY_UNAVAILABLE)
+        {
+            let message = reply.error_message().unwrap_or_else(|| {
+                "The terminal could not be reached. The request was cancelled: use a new idempotency key."
+                    .to_string()
+            });
+            let request_id = reply.request_id.clone();
+            return Err(Error::api_with_code(
+                reply.status,
+                reply.error_code(),
+                message,
+                reply.envelope,
+            )
+            .with_request_id(request_id.as_deref()));
+        }
+        if reply.status >= 400 {
+            return Err(reply.rejection());
+        }
+        reply.object("terminal payment")
+    }
+
+    /// Reads one terminal payment: `id` is the [`TerminalPayment::id`] that
+    /// [`Client::create_terminal_payment`] returned.
+    ///
+    /// With `wait_seconds` (a whole number, 0 to 25) the answer is held until
+    /// the status is final, or until the wait ends with the status as it is
+    /// then. `None` answers at once. A long wait is not cut by the client's
+    /// timeout: this call waits at least `wait_seconds` plus 10 seconds, whatever
+    /// [`ClientBuilder::timeout`] or your own agent say.
+    ///
+    /// Only a read carries [`TerminalPayment::transaction`], the linked payment
+    /// record, and only once it is linked. The status can be any string: an
+    /// unrecognised one comes back as sent and counts as not final.
+    ///
+    /// Errors it returns:
+    /// - [`Error::Validation`]: `id` is not a payment id, or `wait_seconds` is
+    ///   above 25; nothing was sent.
+    /// - [`Error::Auth`] and [`Error::Forbidden`]: as on
+    ///   [`Client::create_terminal_payment`].
+    /// - [`Error::Api`]: 404 `TERMINAL_PAYMENT_NOT_FOUND`, an id that is not
+    ///   yours or is at another location than your key's.
+    /// - [`Error::RateLimited`] and [`Error::Transport`]: wait, then read again.
+    pub fn get_terminal_payment(
+        &self,
+        id: &str,
+        wait_seconds: Option<u8>,
+    ) -> Result<TerminalPayment> {
+        let id = normalize_terminal_payment_id(id)?;
+        self.read_terminal_payment(&id, wait_seconds)
+    }
+
+    /// Reads a terminal payment with the long poll, again and again, until its
+    /// status is final ([`terminal_payment_status::FINAL`](crate::terminal_payment_status::FINAL)), and answers that
+    /// payment. By default it gives up 400 seconds after the call, see
+    /// [`WaitForTerminalPaymentOptions::give_up_after`].
+    ///
+    /// A final status is a result, never an error: `approved`, `declined`,
+    /// `cancelled`, `expired` and `unknown` all return `Ok`. `unknown` means the
+    /// terminal may have charged the card and we do not know yet. Do not charge
+    /// the customer again by any other way (another request, another terminal,
+    /// cash) until you know. It can still move to `approved` or `declined`: read
+    /// it again later with [`Client::get_terminal_payment`]. `declined`,
+    /// `cancelled` and `expired` are what the terminal reported, not proof that
+    /// the card was not charged: look at [`TerminalPayment::transaction`].
+    ///
+    /// The limit is checked between reads, so one read can run past it: a long
+    /// poll holds up to 25 seconds, and the client's retries on a network error
+    /// or a 5xx add more. If the limit passes first, the last payment read is
+    /// returned with a status that is not final: check
+    /// [`TerminalPayment::is_final`] before you act on it. A status this SDK
+    /// does not know counts as not final. A read that returns at once without a
+    /// final status is followed by a pause of up to a second, through the hook of
+    /// [`ClientBuilder::retry_sleep`] when there is one.
+    ///
+    /// An error returned here does not mean the payment failed: it may still be
+    /// live on the terminal. Read it again, and never start a second one for the
+    /// sale. The errors are those of [`Client::get_terminal_payment`].
+    pub fn wait_for_terminal_payment(
+        &self,
+        id: &str,
+        options: &WaitForTerminalPaymentOptions,
+    ) -> Result<TerminalPayment> {
+        let id = normalize_terminal_payment_id(id)?;
+        // None when the limit is so large that the clock cannot hold it.
+        let deadline = Instant::now().checked_add(options.give_up_after);
+        loop {
+            let started = Instant::now();
+            let remaining = deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(started)
+            });
+            // Whole seconds, rounded up, and never above the longest hold.
+            let wait_seconds = remaining
+                .as_secs()
+                .saturating_add(u64::from(remaining.subsec_nanos() > 0))
+                .min(u64::from(TERMINAL_PAYMENT_MAX_WAIT_SECONDS));
+            let payment = self.read_terminal_payment(
+                &id,
+                Some(u8::try_from(wait_seconds).unwrap_or(TERMINAL_PAYMENT_MAX_WAIT_SECONDS)),
+            )?;
+            let now = Instant::now();
+            let past_deadline = deadline.is_some_and(|deadline| now >= deadline);
+            if payment.is_final() || past_deadline {
+                return Ok(payment);
+            }
+            // A read that came back at once without a final status must not turn
+            // into a tight loop.
+            if now.duration_since(started) < TERMINAL_PAYMENT_MIN_POLL {
+                let left = deadline.map_or(Duration::MAX, |deadline| deadline - now);
+                self.sleep(TERMINAL_PAYMENT_MIN_POLL.min(left));
+            }
+        }
+    }
+
+    /// One read of a terminal payment whose id is already normalized.
+    fn read_terminal_payment(&self, id: &str, wait_seconds: Option<u8>) -> Result<TerminalPayment> {
+        if matches!(wait_seconds, Some(seconds) if seconds > TERMINAL_PAYMENT_MAX_WAIT_SECONDS) {
+            return Err(Error::validation(format!(
+                "wait_seconds must be a whole number from 0 to {TERMINAL_PAYMENT_MAX_WAIT_SECONDS}"
+            )));
+        }
+        // GET signs the path WITHOUT the query string, an EMPTY idempotency key
+        // and an EMPTY body.
+        let path = format!("{TERMINAL_PAYMENTS_PATH}/{id}");
+        let mut policy = self.policy_for("GET", &path, "");
+        let query = match wait_seconds {
+            Some(seconds) => {
+                policy.min_timeout =
+                    Some(Duration::from_secs(u64::from(seconds)) + LONG_POLL_MARGIN);
+                format!("waitSeconds={seconds}")
+            }
+            None => String::new(),
+        };
+        self.request_reply_with(policy, "GET", &path, &query, "", "")?
+            .object("terminal payment")
     }
 
     /// Creates a subscription plan: a price and a billing interval you sell.
@@ -1330,7 +1559,14 @@ impl Client {
     ) -> Result<Reply> {
         let mut retry = 0;
         loop {
-            let result = self.send_once(method, path, query, body, idempotency_key);
+            let result = self.send_once(
+                method,
+                path,
+                query,
+                body,
+                idempotency_key,
+                policy.min_timeout,
+            );
             let reason = match &result {
                 Ok(reply) => reply_retry_reason(reply),
                 Err(error @ Error::Transport { .. }) => Some(retry_reason(error)),
@@ -1358,7 +1594,12 @@ impl Client {
             Some(random) => random(),
             None => default_random(),
         };
-        let delay = backoff_delay(retry, base_delay, random);
+        self.sleep(backoff_delay(retry, base_delay, random));
+    }
+
+    /// Waits `delay`, through the hook of [`ClientBuilder::retry_sleep`] when
+    /// there is one.
+    fn sleep(&self, delay: Duration) {
         match &self.hooks.retry_sleep {
             Some(sleep) => sleep(delay),
             None => std::thread::sleep(delay),
@@ -1382,9 +1623,13 @@ impl Client {
         query: &str,
         body: &str,
         idempotency_key: &str,
+        min_timeout: Option<Duration>,
     ) -> Result<Reply> {
         let started = Instant::now();
-        let mut exchange = Exchange::default();
+        let mut exchange = Exchange {
+            min_timeout,
+            ..Exchange::default()
+        };
         let result = self.exchange(method, path, query, body, idempotency_key, &mut exchange);
         if let Some(hook) = &self.hooks.on_debug {
             call_hook(
@@ -1449,11 +1694,19 @@ impl Client {
         // ClientBuilder::agent as well - ureq's own default is ten redirects, and
         // a caller's agent never saw this crate's config. Request-level config
         // overrides the agent's.
-        let http_request = self
-            .agent
-            .configure_request(http_request)
-            .max_redirects(0)
-            .build();
+        let mut request_config = self.agent.configure_request(http_request).max_redirects(0);
+        // A long poll holds the answer on purpose, so the agent's timeouts are
+        // raised to the floor for this call. They are never lowered, and a
+        // timeout the agent leaves off stays off.
+        if let Some(floor) = exchange.min_timeout {
+            let timeouts = self.agent.config().timeouts();
+            request_config = request_config
+                .timeout_global(timeouts.global.map(|limit| limit.max(floor)))
+                .timeout_per_call(timeouts.per_call.map(|limit| limit.max(floor)))
+                .timeout_recv_response(timeouts.recv_response.map(|limit| limit.max(floor)))
+                .timeout_recv_body(timeouts.recv_body.map(|limit| limit.max(floor)));
+        }
+        let http_request = request_config.build();
 
         let mut response = match self.agent.run(http_request) {
             Ok(response) => response,
@@ -1870,6 +2123,43 @@ fn prepare_refund_request(request: &RefundRequest) -> Result<(String, String)> {
     Ok((idempotency_key, body))
 }
 
+/// `prepare_charge_request` for a terminal payment: the TID, the amount, the
+/// currency and the reference are checked the way the API checks them, and the
+/// body is the contract's fields in declaration order, then the caller's extra
+/// fields.
+fn prepare_terminal_payment_request(request: &TerminalPaymentRequest) -> Result<(String, String)> {
+    if request.tid.trim().is_empty() {
+        return Err(Error::validation(
+            "tid must be the terminal's TID, a non-empty string",
+        ));
+    }
+    if request.tid.chars().count() > TERMINAL_PAYMENT_TID_MAX_CHARS {
+        return Err(Error::validation(format!(
+            "tid must be at most {TERMINAL_PAYMENT_TID_MAX_CHARS} characters"
+        )));
+    }
+    if request.amount <= 0 {
+        return Err(Error::validation(
+            "amount must be a positive integer in MINOR units (e.g. 2500 for 25.00 EUR)",
+        ));
+    }
+    if request.currency.trim().is_empty() {
+        return Err(Error::validation("Missing required parameter: currency"));
+    }
+    if matches!(
+        &request.reference,
+        Some(reference) if reference.chars().count() > TERMINAL_PAYMENT_REFERENCE_MAX_CHARS
+    ) {
+        return Err(Error::validation(format!(
+            "reference must be at most {TERMINAL_PAYMENT_REFERENCE_MAX_CHARS} characters"
+        )));
+    }
+    let idempotency_key = request.idempotency_key.as_str().to_string();
+
+    let body = json_body(request)?;
+    Ok((idempotency_key, body))
+}
+
 /// A response type that keeps the object it was parsed from in `raw`, and the
 /// id of the call that answered it in `request_id`.
 trait KeepsRaw: DeserializeOwned {
@@ -1897,7 +2187,8 @@ keeps_raw!(
     Refund,
     Plan,
     Agreement,
-    WebhookEndpoint
+    WebhookEndpoint,
+    TerminalPayment
 );
 
 impl KeepsRaw for RefundList {
@@ -2107,6 +2398,18 @@ fn normalize_transaction_id(transaction_id: &str) -> Result<String> {
     Ok(normalized)
 }
 
+/// A terminal payment id goes into the signed path in lowercase hyphenated
+/// form, like a transaction id.
+fn normalize_terminal_payment_id(id: &str) -> Result<String> {
+    let normalized = id.trim().to_lowercase();
+    if !is_uuid(&normalized) {
+        return Err(Error::validation(
+            "id must be the terminal payment id returned by create_terminal_payment",
+        ));
+    }
+    Ok(normalized)
+}
+
 /// Calls a hook and drops a panic, so a broken log sink never fails a payment
 /// call.
 fn call_hook(hook: &Sink, message: &str) {
@@ -2211,6 +2514,10 @@ fn reply_retry_reason(reply: &Reply) -> Option<String> {
         return None;
     }
     match code.as_deref() {
+        // The terminal payment create cancelled the request and no app can take
+        // it. The same key replays that cancelled request, so a retry never
+        // helps: the caller needs a new key.
+        Some(terminal_payment_error_code::IDENTITY_UNAVAILABLE) => None,
         // A charge outcome is read back, not resent. PAYMENT_METHOD_CHARGES_DISABLED
         // stays until stored-card charges are switched on for the account, which
         // takes hours or days, so a retry a second later never helps.

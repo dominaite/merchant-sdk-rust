@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What the mock answers with.
 #[derive(Debug, Clone)]
@@ -32,6 +33,11 @@ pub enum Reply {
     /// without a dead_code allowance.
     #[allow(dead_code)]
     JsonWithHeaders(u16, String, Vec<(String, String)>),
+    /// Holds the answer back for this long, then sends the inner reply. A long
+    /// poll looks like this to the client. Only the terminal payment tests send
+    /// it; tests/client.rs includes this module without a dead_code allowance.
+    #[allow(dead_code)]
+    Delayed(Duration, Box<Reply>),
 }
 
 impl Reply {
@@ -161,7 +167,17 @@ fn serve_one(mut stream: TcpStream, reply: Reply, recorder: &Arc<Mutex<Vec<Recor
         body: String::from_utf8_lossy(&body).to_string(),
     });
 
+    let reply = match reply {
+        Reply::Delayed(delay, inner) => {
+            std::thread::sleep(delay);
+            *inner
+        }
+        other => other,
+    };
+
     match reply {
+        // A delay inside a delay is not a thing the tests need.
+        Reply::Delayed(..) => {}
         Reply::HangUp => {}
         Reply::Redirect(status, location) => {
             let response = format!(
@@ -251,6 +267,7 @@ fn reason_phrase(status: u16) -> &'static str {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
