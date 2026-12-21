@@ -952,6 +952,11 @@ The routes answer these codes as `Error::Api` with the status and code set, all 
 | `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |
 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_REUSED` | 400, 422 | The key was missing or too long, or it was first used for another TID, amount, currency or reference. |
 
+A cancelled payment carries `cancel_reason`, the code the create answered (`None` otherwise).
+After `TERMINAL_PAYMENT_DEVICE_OFFLINE` or `IDENTITY_UNAVAILABLE`, start again with a new
+Idempotency-Key (`terminal_payment_error_code::retry_with_new_key(code)` is true for both). After
+`TERMINAL_PAYMENT_NO_DEVICE` or `TERMINAL_PAYMENT_MULTIPLE_DEVICES`, fix the terminal app first.
+
 `terminal_payment_error_code::retry_window_seconds(code)` answers 390 for `TERMINAL_BUSY`, 300 for
 `SERVICE_UNAVAILABLE` and `None` for the rest. Three codes arrive as other errors.
 `Error::Forbidden` carries the 403 codes `TERMINAL_PAYMENTS_NOT_ENABLED` (an Owner or Admin

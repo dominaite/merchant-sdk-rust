@@ -16,6 +16,15 @@ pub(crate) fn false_when_null<'de, D: Deserializer<'de>>(
     Ok(Option::<bool>::deserialize(deserializer)?.unwrap_or(false))
 }
 
+/// Reads a JSON string, and anything else (null, a number, an object) as `None`.
+/// A field that is only a hint must never fail the whole response.
+fn string_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
 /// Optional payer details. Prefilled fields are hidden from the payer in the
 /// widget, so the checkout form stays short.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1593,6 +1602,14 @@ pub struct TerminalPayment {
     /// charge wins over `declined`, `expired` and `cancelled`.
     #[serde(default)]
     pub transaction: Option<TerminalPaymentTransaction>,
+    /// Only on a `cancelled` payment: the code the create answered, one of
+    /// `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES`,
+    /// `TERMINAL_PAYMENT_DEVICE_OFFLINE` or `IDENTITY_UNAVAILABLE`, or a value
+    /// this SDK does not know yet. `None` when the API sent none (or sent
+    /// something that is not a string). See
+    /// [`terminal_payment_error_code::retry_with_new_key`].
+    #[serde(default, deserialize_with = "string_or_none")]
+    pub cancel_reason: Option<String>,
 
     /// The unwrapped payment object as the gateway sent it, for fields this
     /// struct does not model yet.

@@ -423,6 +423,16 @@ pub mod terminal_payment_error_code {
             _ => None,
         }
     }
+
+    /// True when the request was cancelled and sending it again under a NEW
+    /// idempotency key can work: `TERMINAL_PAYMENT_DEVICE_OFFLINE` and
+    /// `IDENTITY_UNAVAILABLE`. It is false for every other code, including
+    /// `TERMINAL_PAYMENT_NO_DEVICE` and `TERMINAL_PAYMENT_MULTIPLE_DEVICES`:
+    /// fix the terminal app first. Works on the code of an error and on
+    /// `TerminalPayment::cancel_reason`.
+    pub fn retry_with_new_key(code: &str) -> bool {
+        matches!(code, TERMINAL_PAYMENT_DEVICE_OFFLINE | IDENTITY_UNAVAILABLE)
+    }
 }
 
 /// The codes of the plan and agreement routes

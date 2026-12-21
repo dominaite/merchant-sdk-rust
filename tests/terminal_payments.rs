@@ -556,6 +556,65 @@ fn service_unavailable_after_the_retries_is_a_transport_error() {
 }
 
 #[test]
+fn a_cancelled_payment_exposes_its_cancel_reason_on_a_read_and_a_replay() {
+    let cancelled = |http_status| {
+        payment_reply(
+            http_status,
+            "cancelled",
+            r#","cancelReason":"TERMINAL_PAYMENT_DEVICE_OFFLINE""#,
+        )
+    };
+    let server = MockServer::start(vec![cancelled(200), cancelled(200)]);
+    let client = client_for(&server);
+
+    let replay = client.create_terminal_payment(&request()).unwrap();
+    let read = client.get_terminal_payment(PAYMENT_ID, None).unwrap();
+
+    for payment in [replay, read] {
+        assert_eq!(
+            payment.cancel_reason.as_deref(),
+            Some(terminal_payment_error_code::TERMINAL_PAYMENT_DEVICE_OFFLINE)
+        );
+        assert!(terminal_payment_error_code::retry_with_new_key(
+            payment.cancel_reason.as_deref().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn a_payment_without_a_usable_cancel_reason_has_none() {
+    let server = MockServer::start(vec![
+        payment_reply(200, "claimed", ""),
+        payment_reply(200, "cancelled", r#","cancelReason":null"#),
+        payment_reply(200, "cancelled", r#","cancelReason":7"#),
+    ]);
+    let client = client_for(&server);
+
+    for _ in 0..3 {
+        let payment = client.get_terminal_payment(PAYMENT_ID, None).unwrap();
+        assert_eq!(payment.cancel_reason, None);
+    }
+}
+
+#[test]
+fn only_the_two_retryable_codes_say_retry_with_a_new_key() {
+    for code in terminal_payment_error_code::ALL {
+        let expected = matches!(
+            code,
+            "TERMINAL_PAYMENT_DEVICE_OFFLINE" | "IDENTITY_UNAVAILABLE"
+        );
+        assert_eq!(
+            terminal_payment_error_code::retry_with_new_key(code),
+            expected,
+            "{code}"
+        );
+    }
+    assert!(!terminal_payment_error_code::retry_with_new_key(
+        "SOMETHING_NEW"
+    ));
+}
+
+#[test]
 fn identity_unavailable_is_the_routes_own_answer_and_is_not_retried() {
     let server = MockServer::start(vec![
         Reply::error_envelope(
@@ -770,6 +829,11 @@ fn the_constants_are_pinned_against_the_fixture() {
         assert_eq!(
             terminal_payment_error_code::retry_window_seconds(code),
             outcome["retryStopAfterSeconds"].as_u64(),
+            "{code}"
+        );
+        assert_eq!(
+            terminal_payment_error_code::retry_with_new_key(code),
+            outcome["retryWithNewKey"].as_bool().unwrap_or(false),
             "{code}"
         );
     }

@@ -20,6 +20,9 @@
   data.
 - A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `Error::Forbidden` with a message that says where
   to switch terminal payments on.
+- `TerminalPayment::cancel_reason`: the code the create answered, on a cancelled payment only.
+  `terminal_payment_error_code::retry_with_new_key` is true for `TERMINAL_PAYMENT_DEVICE_OFFLINE`
+  and `IDENTITY_UNAVAILABLE`.
 - A terminal key refunds the terminal sales its own terminal payments started, through
   `transaction.id`. The README and the doc comments no longer say that a terminal payment cannot
   be refunded.

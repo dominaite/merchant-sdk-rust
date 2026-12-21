@@ -1,14 +1,10 @@
 {
-  "claimWindowSeconds": 90,
   "createPath": "/merchant-api/terminal-payments",
+  "statusPathTemplate": "/merchant-api/terminal-payments/{id}",
+  "scope": "terminal-payments",
   "createSuccessHttpStatus": 201,
-  "finalStatuses": [
-    "approved",
-    "declined",
-    "unknown",
-    "cancelled",
-    "expired"
-  ],
+  "claimWindowSeconds": 90,
+  "resultWindowSeconds": 300,
   "maxWaitSeconds": 25,
   "notes": [
     "A register in your shop asks one of your card terminals to take a card payment: POST the create path with the terminal's tid and the amount, then read the request on the read path until its status is final. The Dominaite POS app on the terminal takes the request and runs the sale on the terminal.",
@@ -22,319 +18,331 @@
     "status is what the terminal reported. transaction is the payment record of the same sale. Only the read carries it: the create and its replay leave it out, so read the request to see it. It is absent until we linked the request to that record. transaction.id is the data.transactionId of the payment.succeeded or payment.failed webhook of this sale. The transaction list and the checkout status read serve online payments only, so they do not show this payment. transaction.status is one of the top-level statuses. The two can differ for a short time; for money the payment record wins.",
     "declined, expired and cancelled say that the terminal reported no charge or that no app took the request. They do not prove that the card was not charged. A declined request whose payment record shows a charge keeps declined, and its transaction shows the charge. An expired or cancelled request keeps its status even if the terminal charged the card anyway.",
     "Nulls are left out of the answer: a field below that is not required is absent when it has no value. result is present on approved, declined and unknown, and it is an empty object on an unknown that the terminal never reported.",
-    "When the app on the terminal cannot take the request (TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE, IDENTITY_UNAVAILABLE), the request is created and at once cancelled. The same key then answers 200 with that cancelled request. Fix the cause, then use a new key.",
+    "When the app on the terminal cannot take the request (TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE, IDENTITY_UNAVAILABLE), the request is created and at once cancelled. The same key then answers 200 with that cancelled request, and its cancelReason holds the code. Fix the cause, then use a new key. TERMINAL_PAYMENT_DEVICE_OFFLINE and IDENTITY_UNAVAILABLE have retryWithNewKey: the cause may be gone within seconds, so try again with a new key.",
     "payment.succeeded and payment.failed of a sale started here carry a terminalPayment object with this request's id, see webhookDataFields.",
     "While terminal payments are not switched on for the platform, the create answers 404. The read always works, so a request already made can still be read.",
     "To refund the sale, call the refund routes with the same terminal key and transaction.id as the payment id. Until the read shows transaction, they answer 404 PAYMENT_NOT_FOUND, like an unknown payment. A location-bound key refunds only the sales of its location."
   ],
-  "outcomes": [
+  "requestFields": [
     {
-      "code": "TERMINAL_NOT_FOUND",
-      "description": "Create: no terminal of yours with this tid, a decommissioned terminal, or a terminal at another location than the one your key is bound to. Nothing was created.",
-      "httpStatus": 404,
-      "retry": false,
-      "type": "business"
+      "path": "tid",
+      "type": "string",
+      "required": true,
+      "description": "The terminal's TID, as you see it on the terminal. At most 50 characters. The terminal must take payments from the Dominaite POS app."
     },
     {
-      "code": "TERMINAL_NOT_IN_POS_MODE",
-      "description": "Create: the terminal does not take payments from the Dominaite POS app (it runs in its own cash register mode). Nothing was created.",
-      "httpStatus": 409,
-      "retry": false,
-      "type": "business"
+      "path": "amount",
+      "type": "integer",
+      "required": true,
+      "description": "Minor units of the gateway's currency exponent, see notes: 10100 = 101.00 EUR, 1500 = 1,500 HUF. Above 0."
     },
     {
-      "code": "TERMINAL_BUSY",
-      "description": "Create: another request on this terminal is pending or claimed. Nothing was created. If that request is your own earlier attempt at this sale, read it instead of sending again. Otherwise retry with the SAME key once it ended, at most 390 seconds later.",
-      "httpStatus": 409,
-      "retry": true,
-      "retryStopAfterSeconds": 390,
-      "type": "business"
+      "path": "currency",
+      "type": "string",
+      "required": true,
+      "description": "ISO 4217 code in upper case. Must be the currency the terminal takes."
     },
     {
-      "code": "TERMINAL_PAYMENT_CURRENCY_MISMATCH",
-      "description": "Create: the currency is not the one the terminal takes, or the terminal's currency is not known yet. The message names the terminal's currency when it is known. Nothing was created.",
-      "httpStatus": 422,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "TERMINAL_PAYMENTS_NOT_ENABLED",
-      "description": "Create: terminal payments are not switched on for the terminal's location. An Owner or Admin of your account switches them on in the location's settings. Nothing was created.",
-      "httpStatus": 403,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "TERMINAL_PAYMENT_NO_DEVICE",
-      "description": "Create: no Dominaite POS app is activated for this terminal. The request was cancelled; the same key replays it. Use a new key after you activated the app.",
-      "httpStatus": 409,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "TERMINAL_PAYMENT_MULTIPLE_DEVICES",
-      "description": "Create: more than one Dominaite POS app is activated for this terminal. The request was cancelled; the same key replays it. Use a new key after only one app is left.",
-      "httpStatus": 409,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "TERMINAL_PAYMENT_DEVICE_OFFLINE",
-      "description": "Create: the app on the terminal is not connected. The request was cancelled; the same key replays it. Use a new key once the app is online.",
-      "httpStatus": 409,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "IDENTITY_UNAVAILABLE",
-      "description": "Create: the terminal could not be reached on our side. The request was cancelled and no app can take it; the same key replays it. Try again with a new key.",
-      "httpStatus": 503,
-      "retry": false,
-      "type": "transient"
-    },
-    {
-      "code": "TERMINAL_PAYMENT_NOT_FOUND",
-      "description": "Read: no request with this id under your account, or a request at another location than the one your key is bound to.",
-      "httpStatus": 404,
-      "retry": false,
-      "type": "business"
-    },
-    {
-      "code": "INVALID_CURRENCY",
-      "description": "Create: the currency is not an ISO 4217 code we know. Nothing was created.",
-      "httpStatus": 400,
-      "retry": false,
-      "type": "validation"
-    },
-    {
-      "code": "IDEMPOTENCY_KEY_REQUIRED",
-      "description": "Create: the Idempotency-Key header is missing or longer than 100 characters. It is part of the signed payload.",
-      "httpStatus": 400,
-      "retry": false,
-      "type": "idempotency"
-    },
-    {
-      "code": "IDEMPOTENCY_KEY_REUSED",
-      "description": "Create: this key was first used with another tid, amount, currency or reference. Use a new key for a new sale.",
-      "httpStatus": 422,
-      "retry": false,
-      "type": "idempotency"
-    },
-    {
-      "code": "INSUFFICIENT_SCOPE",
-      "description": "Both routes: the key does not hold the terminal-payments scope, for example a payments or a reporting key. Use a terminal key.",
-      "httpStatus": 403,
-      "retry": false,
-      "type": "authorization"
-    },
-    {
-      "code": "SERVICE_UNAVAILABLE",
-      "description": "Create: the location settings, the currency rules or your account could not be read. Nothing was created. Retry with the SAME key after a few seconds; give up after about five minutes.",
-      "httpStatus": 503,
-      "retry": true,
-      "retryStopAfterSeconds": 300,
-      "type": "transient"
+      "path": "reference",
+      "type": "string",
+      "required": false,
+      "description": "Your own reference for the sale, at most 64 characters. Echoed on reads and on the webhooks."
     }
   ],
   "queryFields": [
     {
-      "description": "Read only: 0 to 25, default 0. How long to hold the answer for a final status.",
       "path": "waitSeconds",
+      "type": "integer",
       "required": false,
-      "type": "integer"
-    }
-  ],
-  "requestFields": [
-    {
-      "description": "The terminal's TID, as you see it on the terminal. At most 50 characters. The terminal must take payments from the Dominaite POS app.",
-      "path": "tid",
-      "required": true,
-      "type": "string"
-    },
-    {
-      "description": "Minor units of the gateway's currency exponent, see notes: 10100 = 101.00 EUR, 1500 = 1,500 HUF. Above 0.",
-      "path": "amount",
-      "required": true,
-      "type": "integer"
-    },
-    {
-      "description": "ISO 4217 code in upper case. Must be the currency the terminal takes.",
-      "path": "currency",
-      "required": true,
-      "type": "string"
-    },
-    {
-      "description": "Your own reference for the sale, at most 64 characters. Echoed on reads and on the webhooks.",
-      "path": "reference",
-      "required": false,
-      "type": "string"
+      "description": "Read only: 0 to 25, default 0. How long to hold the answer for a final status."
     }
   ],
   "responseFields": [
     {
-      "description": "The request id. Substitute it into statusPathTemplate to read the request.",
       "path": "id",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "The request id. Substitute it into statusPathTemplate to read the request."
     },
     {
-      "description": "One of statuses.",
       "path": "status",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "One of statuses."
     },
     {
-      "description": "The tid you sent.",
       "path": "tid",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "The tid you sent."
     },
     {
-      "description": "The amount you sent, in the same minor units.",
       "path": "amount",
+      "type": "integer",
       "required": true,
-      "type": "integer"
+      "description": "The amount you sent, in the same minor units."
     },
     {
-      "description": "The currency you sent.",
       "path": "currency",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "The currency you sent."
     },
     {
-      "description": "The reference you sent. Absent when you sent none.",
       "path": "reference",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The reference you sent. Absent when you sent none."
     },
     {
-      "description": "Our reference of the request, TP followed by 16 characters: the invoice number the terminal uses for the sale.",
       "path": "terminalReference",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "Our reference of the request, TP followed by 16 characters: the invoice number the terminal uses for the sale."
     },
     {
-      "description": "ISO 8601 UTC, when the request was created.",
       "path": "createdAt",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "ISO 8601 UTC, when the request was created."
     },
     {
-      "description": "ISO 8601 UTC, createdAt plus 90 seconds: a request the app has not taken by then is expired.",
       "path": "expiresAt",
+      "type": "string",
       "required": true,
-      "type": "string"
+      "description": "ISO 8601 UTC, createdAt plus 90 seconds: a request the app has not taken by then is expired."
     },
     {
-      "description": "ISO 8601 UTC, when the app on the terminal took the request. Absent before that.",
       "path": "claimedAt",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "ISO 8601 UTC, when the app on the terminal took the request. Absent before that."
     },
     {
-      "description": "ISO 8601 UTC, when the request reached its current final status. Absent while it is pending or claimed.",
       "path": "completedAt",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "ISO 8601 UTC, when the request reached its current final status. Absent while it is pending or claimed."
     },
     {
-      "description": "What the terminal reported. Present on approved, declined and unknown only; each member is absent when the terminal did not send it.",
       "path": "result",
+      "type": "object",
       "required": false,
-      "type": "object"
+      "description": "What the terminal reported. Present on approved, declined and unknown only; each member is absent when the terminal did not send it."
     },
     {
-      "description": "The terminal's result code of the sale.",
       "path": "result.resultCode",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The terminal's result code of the sale."
     },
     {
-      "description": "The authorization code of an approved sale.",
       "path": "result.authorizationCode",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The authorization code of an approved sale."
     },
     {
-      "description": "The card number, masked. Never the full number.",
       "path": "result.maskedPan",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The card number, masked. Never the full number."
     },
     {
-      "description": "The card scheme, for example VISA or MASTERCARD.",
       "path": "result.cardScheme",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The card scheme, for example VISA or MASTERCARD."
     },
     {
-      "description": "The terminal's own id of the sale.",
       "path": "result.terminalTransactionId",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The terminal's own id of the sale."
     },
     {
-      "description": "The terminal's message, for your staff. Do not branch on it.",
       "path": "result.message",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "The terminal's message, for your staff. Do not branch on it."
     },
     {
-      "description": "Read only: the create and its replay leave it out. The payment record of this sale. Absent until we linked the request to it; see notes.",
       "path": "transaction",
+      "type": "object",
       "required": false,
-      "type": "object"
+      "description": "Read only: the create and its replay leave it out. The payment record of this sale. Absent until we linked the request to it; see notes."
     },
     {
-      "description": "Always present when transaction is. The data.transactionId of this sale's payment.* webhooks.",
       "path": "transaction.id",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "Always present when transaction is. The data.transactionId of this sale's payment.* webhooks."
     },
     {
-      "description": "Always present when transaction is. One of the top-level statuses, the payment record's status now.",
       "path": "transaction.status",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "Always present when transaction is. One of the top-level statuses, the payment record's status now."
     },
     {
-      "description": "Always present when transaction is. ISO 8601 UTC, when the request was linked to the payment record.",
       "path": "transaction.linkedAt",
+      "type": "string",
       "required": false,
-      "type": "string"
+      "description": "Always present when transaction is. ISO 8601 UTC, when the request was linked to the payment record."
+    },
+    {
+      "path": "cancelReason",
+      "type": "string",
+      "required": false,
+      "description": "Present on cancelled only: the code the create answered (TERMINAL_PAYMENT_NO_DEVICE, TERMINAL_PAYMENT_MULTIPLE_DEVICES, TERMINAL_PAYMENT_DEVICE_OFFLINE or IDENTITY_UNAVAILABLE)."
     }
   ],
-  "resultWindowSeconds": 300,
-  "scope": "terminal-payments",
-  "statusPathTemplate": "/merchant-api/terminal-payments/{id}",
   "statuses": [
     {
-      "description": "Created and waiting for the app on the terminal to take it, at most 90 seconds. Nothing was charged.",
-      "value": "pending"
+      "value": "pending",
+      "description": "Created and waiting for the app on the terminal to take it, at most 90 seconds. Nothing was charged."
     },
     {
-      "description": "The app took the request and the customer pays on the terminal. Wait for the result.",
-      "value": "claimed"
+      "value": "claimed",
+      "description": "The app took the request and the customer pays on the terminal. Wait for the result."
     },
     {
-      "description": "The terminal approved the sale. Final.",
-      "value": "approved"
+      "value": "approved",
+      "description": "The terminal approved the sale. Final."
     },
     {
-      "description": "The terminal declined the sale. Final. If transaction shows a charge, the card was charged: the payment record wins.",
-      "value": "declined"
+      "value": "declined",
+      "description": "The terminal declined the sale. Final. If transaction shows a charge, the card was charged: the payment record wins."
     },
     {
-      "description": "No result 300 seconds after the app took the request, or the terminal could not tell. The card may be charged. Ends the long wait, but can still move to approved or declined: do not charge again by another way, read it again later.",
-      "value": "unknown"
+      "value": "unknown",
+      "description": "No result 300 seconds after the app took the request, or the terminal could not tell. The card may be charged. Ends the long wait, but can still move to approved or declined: do not charge again by another way, read it again later."
     },
     {
-      "description": "The request never reached a terminal app, and no app can take it now. Final. A new attempt needs a new Idempotency-Key.",
-      "value": "cancelled"
+      "value": "cancelled",
+      "description": "The request never reached a terminal app, and no app can take it now. Final. A new attempt needs a new Idempotency-Key."
     },
     {
-      "description": "No app took the request within 90 seconds, and no app can take it now. Final.",
-      "value": "expired"
+      "value": "expired",
+      "description": "No app took the request within 90 seconds, and no app can take it now. Final."
+    }
+  ],
+  "finalStatuses": [
+    "approved",
+    "declined",
+    "unknown",
+    "cancelled",
+    "expired"
+  ],
+  "outcomes": [
+    {
+      "code": "TERMINAL_NOT_FOUND",
+      "httpStatus": 404,
+      "retry": false,
+      "description": "Create: no terminal of yours with this tid, a decommissioned terminal, or a terminal at another location than the one your key is bound to. Nothing was created.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_NOT_IN_POS_MODE",
+      "httpStatus": 409,
+      "retry": false,
+      "description": "Create: the terminal does not take payments from the Dominaite POS app (it runs in its own cash register mode). Nothing was created.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_BUSY",
+      "httpStatus": 409,
+      "retry": true,
+      "retryStopAfterSeconds": 390,
+      "description": "Create: another request on this terminal is pending or claimed. Nothing was created. If that request is your own earlier attempt at this sale, read it instead of sending again. Otherwise retry with the SAME key once it ended, at most 390 seconds later.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_PAYMENT_CURRENCY_MISMATCH",
+      "httpStatus": 422,
+      "retry": false,
+      "description": "Create: the currency is not the one the terminal takes, or the terminal's currency is not known yet. The message names the terminal's currency when it is known. Nothing was created.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_PAYMENTS_NOT_ENABLED",
+      "httpStatus": 403,
+      "retry": false,
+      "description": "Create: terminal payments are not switched on for the terminal's location. An Owner or Admin of your account switches them on in the location's settings. Nothing was created.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_PAYMENT_NO_DEVICE",
+      "httpStatus": 409,
+      "retry": false,
+      "description": "Create: no Dominaite POS app is activated for this terminal. The request was cancelled; the same key replays it. Use a new key after you activated the app.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_PAYMENT_MULTIPLE_DEVICES",
+      "httpStatus": 409,
+      "retry": false,
+      "description": "Create: more than one Dominaite POS app is activated for this terminal. The request was cancelled; the same key replays it. Use a new key after only one app is left.",
+      "type": "business"
+    },
+    {
+      "code": "TERMINAL_PAYMENT_DEVICE_OFFLINE",
+      "httpStatus": 409,
+      "retry": false,
+      "retryWithNewKey": true,
+      "description": "Create: the app on the terminal has shown no sign of life for 2 minutes, so it is off, asleep or without network. The request was cancelled; the same key replays it. Try again with a NEW key: at once if the terminal was only woken up, otherwise after staff checked that it is on with the app open.",
+      "type": "business"
+    },
+    {
+      "code": "IDENTITY_UNAVAILABLE",
+      "httpStatus": 503,
+      "retry": false,
+      "retryWithNewKey": true,
+      "description": "Create: the terminal could not be reached on our side. The request was cancelled and no app can take it; the same key replays it. Try again with a new key.",
+      "type": "transient"
+    },
+    {
+      "code": "TERMINAL_PAYMENT_NOT_FOUND",
+      "httpStatus": 404,
+      "retry": false,
+      "description": "Read: no request with this id under your account, or a request at another location than the one your key is bound to.",
+      "type": "business"
+    },
+    {
+      "code": "INVALID_CURRENCY",
+      "httpStatus": 400,
+      "retry": false,
+      "description": "Create: the currency is not an ISO 4217 code we know. Nothing was created.",
+      "type": "validation"
+    },
+    {
+      "code": "IDEMPOTENCY_KEY_REQUIRED",
+      "httpStatus": 400,
+      "retry": false,
+      "description": "Create: the Idempotency-Key header is missing or longer than 100 characters. It is part of the signed payload.",
+      "type": "idempotency"
+    },
+    {
+      "code": "IDEMPOTENCY_KEY_REUSED",
+      "httpStatus": 422,
+      "retry": false,
+      "description": "Create: this key was first used with another tid, amount, currency or reference. Use a new key for a new sale.",
+      "type": "idempotency"
+    },
+    {
+      "code": "INSUFFICIENT_SCOPE",
+      "httpStatus": 403,
+      "retry": false,
+      "description": "Both routes: the key does not hold the terminal-payments scope, for example a payments or a reporting key. Use a terminal key.",
+      "type": "authorization"
+    },
+    {
+      "code": "SERVICE_UNAVAILABLE",
+      "httpStatus": 503,
+      "retry": true,
+      "retryStopAfterSeconds": 300,
+      "description": "Create: the location settings, the currency rules or your account could not be read. Nothing was created. Retry with the SAME key after a few seconds; give up after about five minutes.",
+      "type": "transient"
     }
   ]
 }
