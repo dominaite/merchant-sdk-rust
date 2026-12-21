@@ -1412,8 +1412,9 @@ pub mod terminal_payment_status {
 /// use dominaite::{IdempotencyKey, TerminalPaymentRequest};
 ///
 /// # fn main() -> Result<(), dominaite::Error> {
-/// // Derived from your sale, never per attempt.
-/// let key = IdempotencyKey::for_order("terminal", "receipt-1042", 10100, "EUR")?;
+/// // Derived from your sale and its attempt number: the order id carries the
+/// // attempt, so receipt-1042-a1 is attempt 1 of this sale.
+/// let key = IdempotencyKey::for_order("terminal", "receipt-1042-a1", 10100, "EUR")?;
 /// let request = TerminalPaymentRequest::new("T0001234", 10100, "EUR", key)
 ///     .reference("receipt-1042");
 /// # Ok(())
